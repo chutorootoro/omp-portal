@@ -687,7 +687,10 @@ export function AppShell() {
   ) => {
     const sourceSessionId = options?.sourceSessionId;
     const modeHint = options?.modeHint;
-    const tabId = `file:${filePath}`;
+    // `local://` names are session-scoped: 3.log in two sessions is two files.
+    const tabId = filePath.startsWith("local://") && sourceSessionId
+      ? `file:${sourceSessionId}:${filePath}`
+      : `file:${filePath}`;
     setFileTabs((prev) => {
       const existing = prev.find((t) => t.id === tabId);
       if (!existing) {

@@ -20,6 +20,7 @@ import {
 } from "@/lib/file-types";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
+import { resolveSessionLocalFilePath } from "@/lib/session-local-files";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import {
   inspectUploadTargets,
@@ -417,7 +418,7 @@ export async function GET(
 ) {
   try {
     const { path: segments } = await params;
-    const filePath = filePathFromSegments(segments);
+    let filePath = filePathFromSegments(segments);
     const rawType = request.nextUrl.searchParams.get("type") ?? "list";
     const type = parseFileRequestType(rawType);
     if (!type) {
@@ -425,8 +426,21 @@ export async function GET(
     }
     const sessionId = request.nextUrl.searchParams.get("sessionId");
 
+    // `local://<name>` artifacts live beside the session file and are scoped
+    // to it, not to the filesystem allow-list. The query carries the relative
+    // name because a URL cannot spell the scheme as a path segment cleanly.
+    const localName = request.nextUrl.searchParams.get("local");
+    const fromSessionLocal = localName !== null;
+    if (fromSessionLocal) {
+      const resolved = await resolveSessionLocalFilePath(sessionId, localName);
+      if (!resolved) {
+        return NextResponse.json({ error: "Access denied" }, { status: 403 });
+      }
+      filePath = resolved;
+    }
+
     const allowedRoots = await getAllowedFileRoots();
-    const allowedByRoot = isFilePathAllowed(filePath, allowedRoots);
+    const allowedByRoot = fromSessionLocal || isFilePathAllowed(filePath, allowedRoots);
     const allowedBySessionReference =
       !allowedByRoot &&
       type !== "list" &&
@@ -442,7 +456,7 @@ export async function GET(
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
-    if (!allowedBySessionReference && !isExistingFilePathAllowed(filePath, allowedRoots)) {
+    if (!fromSessionLocal && !allowedBySessionReference && !isExistingFilePathAllowed(filePath, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 

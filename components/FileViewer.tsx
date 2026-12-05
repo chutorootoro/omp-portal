@@ -202,8 +202,10 @@ function getFileApiUrl(
   sourceSessionId?: string | null,
   params: Record<string, string | number | undefined> = {},
 ): string {
-  const encoded = encodeFilePathForApi(filePath);
+  const isLocalUrl = filePath.startsWith("local://");
+  const encoded = isLocalUrl ? "local/__omp_local__" : encodeFilePathForApi(filePath);
   const searchParams = new URLSearchParams({ type });
+  if (isLocalUrl) searchParams.set("local", filePath.slice("local://".length));
   if (sourceSessionId) searchParams.set("sessionId", sourceSessionId);
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined) searchParams.set(key, String(value));

@@ -93,6 +93,13 @@ export function resolveLocalFileHref(
 
   if (lowerHref.startsWith("/api/") || lowerHref.startsWith("/_next/")) return null;
   if (!isBackslashUncPath && normalizedHref.startsWith("//")) return null;
+  // omp 19 spills large tool output to `local://<name>` under the session's
+  // artifacts directory. Keep the URI intact; FileViewer resolves it through
+  // the session-scoped local-file API.
+  if (lowerHref.startsWith("local://")) {
+    const name = normalizedHref.slice("local://".length);
+    return name.length > 0 ? `local://${name}` : null;
+  }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(normalizedHref) && !lowerHref.startsWith("file:") && !/^[a-zA-Z]:\//.test(normalizedHref)) {
     return null;
   }
