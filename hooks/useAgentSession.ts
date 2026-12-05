@@ -196,7 +196,12 @@ const EVENT_STREAM_IDLE_GRACE_MS = 30_000;
 const AGENT_STATE_RECONCILE_MS = 15_000;
 const CONTEXT_USAGE_REFRESH_MS = 1000;
 const BASH_STATE_RECONCILE_MS = 1_000;
-const EVENT_STREAM_CONNECT_TIMEOUT_MS = 5_000;
+// The SSE handshake is not a bare HTTP round-trip: `/api/agent/[id]/events`
+// cold-starts the AgentSession (session file, model registry, extensions)
+// before it can send the first `connected` frame. 5s turned a slow start into
+// a user-visible "Timed out connecting" notice even though the prompt was
+// never sent; keep enough headroom for a cold session on a loaded host.
+const EVENT_STREAM_CONNECT_TIMEOUT_MS = 15_000;
 const MAX_NOTICES = 5;
 const NOTICE_VISIBLE_MS = 5000;
 const NOTICE_EXIT_ANIMATION_MS = 180;
