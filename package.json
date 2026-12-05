@@ -1,6 +1,6 @@
 {
   "name": "@chutorootoro/omp-portal",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Web view for the omp (oh-my-pi) coding agent CLI",
   "homepage": "https://github.com/chutorootoro/omp-portal#readme",
   "repository": {

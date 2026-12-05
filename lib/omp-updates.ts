@@ -14,7 +14,8 @@ export const OMP_PORTAL_REPOSITORY = "chutorootoro/omp-portal";
 export const OMP_PORTAL_PACKAGE = "@chutorootoro/omp-portal";
 export const OMP_PORTAL_GITHUB_RELEASE_API_URL = `https://api.github.com/repos/${OMP_PORTAL_REPOSITORY}/releases/latest`;
 
-const RELEASE_CACHE_SECONDS = 60 * 60;
+/** New releases must become visible without a server restart. */
+const RELEASE_CACHE_SECONDS = 60;
 const REQUEST_TIMEOUT_MS = 12_000;
 const GIT_TIMEOUT_MS = 120_000;
 const BUILD_TIMEOUT_MS = 600_000;
