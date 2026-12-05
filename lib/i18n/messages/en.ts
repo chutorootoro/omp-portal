@@ -22,6 +22,7 @@ export const enLocale: LocalePlugin = {
     "updates.installing": "Installing…",
     "updates.inProgress": "An update is already running. Wait for it to finish.",
     "updates.installed": "omp-portal {version} installed. Restart omp-portal to finish.",
+    "updates.reloading": "omp-portal {version} installed. Reloading when the panel restarts…",
     "updates.manual": "Run one of these commands to update omp-portal:",
     "updates.copyCommand": "Copy command",
     "updates.commandCopied": "Command copied",

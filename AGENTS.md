@@ -304,6 +304,12 @@ inside its own cgroup instead of taking the panel with it. The low-memory
 preflight returns `503` with `code: "omp-update-low-memory"` so the dialog can
 tell the operator to free memory or restart the panel.
 
+A successful git install returns `restartScheduled` and the detached restart
+runs two seconds later. The update dialog then polls `/api/updates` until
+`currentAppVersion` changes and calls `window.location.reload()`, so open tabs
+land on the build the restarted server actually serves; npm/bun installs report
+`restartScheduled: false` and keep the manual-restart message.
+
 ### Development checks are bounded and serialized
 The panel hosts every live `AgentSession` in-process and peaks around 1.5 GB on
 a 2 GB host. `bun run typecheck` / `bun run lint` therefore run through

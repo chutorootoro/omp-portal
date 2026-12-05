@@ -157,6 +157,8 @@ export function assertUpdateMemoryAvailable(
 
 export interface OmpWebUpdateInstallResult {
   output: string;
+  /** True when a detached restart was scheduled after the install. */
+  restartScheduled: boolean;
 }
 
 class UpdateSourceError extends Error {
@@ -532,15 +534,16 @@ function swapStagedDistDir(dir: string): void {
   rmSync(previous, { recursive: true, force: true });
 }
 
-function scheduleRestart(env: NodeJS.ProcessEnv): void {
+function scheduleRestart(env: NodeJS.ProcessEnv): boolean {
   const command = env.OMP_PORTAL_RESTART_COMMAND ?? (env.INVOCATION_ID ? "systemctl restart omp-web" : "");
-  if (!command || env.OMP_PORTAL_DISABLE_RESTART === "1") return;
+  if (!command || env.OMP_PORTAL_DISABLE_RESTART === "1") return false;
   const child = spawn("sh", ["-c", `sleep 2; ${command}`], {
     detached: true,
     stdio: "ignore",
     env,
   });
   child.unref();
+  return true;
 }
 
 async function performOmpWebUpdateInstall({ manager, repoDir, env = process.env }: InstallOptions): Promise<OmpWebUpdateInstallResult> {
@@ -581,8 +584,8 @@ async function performOmpWebUpdateInstall({ manager, repoDir, env = process.env 
     }
 
     swapStagedDistDir(dir);
-    scheduleRestart(env);
-    return { output: redactNpxOutput(output.join("\n")).trim().slice(-2000) };
+    const restartScheduled = scheduleRestart(env);
+    return { output: redactNpxOutput(output.join("\n")).trim().slice(-2000), restartScheduled };
   }
 
   const command = commandForManager(manager, repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd());
@@ -595,7 +598,10 @@ async function performOmpWebUpdateInstall({ manager, repoDir, env = process.env 
       npm_config_yes: "true",
     }),
   });
-  return { output: redactNpxOutput(`${result.stdout ?? ""}${result.stderr ?? ""}`).slice(-2000) };
+  return {
+    output: redactNpxOutput(`${result.stdout ?? ""}${result.stderr ?? ""}`).slice(-2000),
+    restartScheduled: false,
+  };
 }
 
 export function installOmpWebUpdate(options: InstallOptions): Promise<OmpWebUpdateInstallResult> {

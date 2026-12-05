@@ -61,6 +61,7 @@ export async function POST(req: Request) {
       success: true,
       output: result.output,
       restartRequired: status.install.restartRequired,
+      restartScheduled: result.restartScheduled,
       installedVersion: status.install.packageVersion,
       command: status.install.command,
     });

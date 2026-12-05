@@ -8,6 +8,10 @@ import { MarkdownBody } from "./MarkdownBody";
 
 type LoadState = "idle" | "loading" | "ready";
 
+/** The restart is scheduled a couple of seconds after the install response. */
+const RESTART_RELOAD_POLL_MS = 1_500;
+const RESTART_RELOAD_TIMEOUT_MS = 120_000;
+
 function displayVersion(version: string): string {
   return version === "unknown" ? version : `v${version}`;
 }
@@ -18,6 +22,9 @@ export function OmpUpdateIndicator() {
   const [loadState, setLoadState] = useState<LoadState>("idle");
   const [open, setOpen] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const loadedVersionRef = useRef<string | null>(null);
+  const installedVersionRef = useRef<string | null>(null);
   const [message, setMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -57,8 +64,20 @@ export function OmpUpdateIndicator() {
       const response = await fetch("/api/updates", { cache: "no-store", signal });
       if (!response.ok) return;
       const next = await response.json() as OmpWebUpdateResponse;
+      const previousVersion = loadedVersionRef.current;
+      if (next.currentAppVersion !== "unknown") loadedVersionRef.current = next.currentAppVersion;
       setStatus(next);
       setLoadState("ready");
+      // A restart with the new build answers with the new version. Reload once
+      // it does, so every open tab lands on the code that is actually serving.
+      if (
+        previousVersion
+        && previousVersion !== "unknown"
+        && next.currentAppVersion !== "unknown"
+        && next.currentAppVersion !== previousVersion
+      ) {
+        window.location.reload();
+      }
     } catch {
       if (!signal?.aborted) setLoadState("ready");
     }
@@ -81,6 +100,26 @@ export function OmpUpdateIndicator() {
     const timer = setInterval(() => { void loadStatus(); }, 5000);
     return () => clearInterval(timer);
   }, [installing, loadStatus]);
+
+  // After a scheduled restart the page is stale: poll until the server answers
+  // with the new version (loadStatus reloads on the change), or fall back to
+  // the manual-restart message if the restart never arrives.
+  useEffect(() => {
+    if (!reloading) return;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt >= RESTART_RELOAD_TIMEOUT_MS) {
+        setReloading(false);
+        setMessage({
+          kind: "success",
+          text: t("updates.installed", { version: displayVersion(installedVersionRef.current ?? "unknown") }),
+        });
+        return;
+      }
+      void loadStatus();
+    }, RESTART_RELOAD_POLL_MS);
+    return () => clearInterval(timer);
+  }, [reloading, loadStatus, t]);
 
   useEffect(() => () => {
     clearTimeout(copiedTimerRef.current ?? undefined);
@@ -130,14 +169,28 @@ export function OmpUpdateIndicator() {
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });
-      const body = await response.json().catch(() => ({})) as { error?: string; installedVersion?: string };
+      const body = await response.json().catch(() => ({})) as {
+        error?: string;
+        installedVersion?: string;
+        restartScheduled?: boolean;
+      };
       if (!response.ok) {
         throw new Error(response.status === 409 ? t("updates.inProgress") : body.error ?? `HTTP ${response.status}`);
       }
-      setMessage({
-        kind: "success",
-        text: t("updates.installed", { version: displayVersion(body.installedVersion ?? release.version) }),
-      });
+      const installedVersion = body.installedVersion ?? release.version;
+      if (body.restartScheduled) {
+        installedVersionRef.current = installedVersion;
+        setReloading(true);
+        setMessage({
+          kind: "success",
+          text: t("updates.reloading", { version: displayVersion(installedVersion) }),
+        });
+      } else {
+        setMessage({
+          kind: "success",
+          text: t("updates.installed", { version: displayVersion(installedVersion) }),
+        });
+      }
     } catch (error) {
       setMessage({
         kind: "error",
