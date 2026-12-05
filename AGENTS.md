@@ -158,7 +158,7 @@ hooks/
   nothing.
 
 ### omp SDK 19.4 (omp 19) migration
-The panel tracks omp's SDK (`@oh-my-pi/*` ~19.4.4; Bun >=1.4.4). Breaking changes that shaped this code:
+The panel tracks omp's SDK (`@oh-my-pi/*` ~19.4.5; Bun >=1.4.4). Breaking changes that shaped this code:
 - `AgentSession.handoff()` was removed: `/handoff` calls `compact(focus, { mode: "handoff" })` (`lib/rpc-manager.ts`).
 - omp 19.2 moved the old TUI: keybindings live in `@oh-my-pi/pi-coding-agent/config/keybindings/*`, theme helpers in `.../ui/theme/service`, settings metadata in `.../config/settings-defs`; `@oh-my-pi/pi-tui` is the JSX host. The browser supplies the colorless `PLAIN_THEME` plus text helpers, never ANSI.
 - omp 19.3 narrowed prompt discovery to `.omp` plus the agent directory; `lib/session-system-prompt.ts` delegates to the SDK and adds no roots.
@@ -303,6 +303,19 @@ systemd host runs in a transient scope capped by `OMP_UPDATE_BUILD_MEMORY_MB`
 inside its own cgroup instead of taking the panel with it. The low-memory
 preflight returns `503` with `code: "omp-update-low-memory"` so the dialog can
 tell the operator to free memory or restart the panel.
+
+### Development checks are bounded and serialized
+The panel hosts every live `AgentSession` in-process and peaks around 1.5 GB on
+a 2 GB host. `bun run typecheck` / `bun run lint` therefore run through
+`scripts/check.mjs`, which: holds one check at a time per checkout (a second
+invocation fails fast), caps the checker's V8 old space
+(`OMP_CHECK_HEAP_MB`, 512), and on a root systemd host re-executes inside a
+transient scope (`OMP_CHECK_MEMORY_MB` 1024, `OMP_CHECK_SWAP_MB` 1024) so the
+kernel kills the check rather than the panel. Linux preflight refuses to start
+when `MemAvailable` is below `OMP_CHECK_MIN_FREE_MB` (512; `0` disables it).
+`eslint.config.mjs` ignores `**/.next*/**`, because the live distDir and the
+update staging/previous trees are generated artifacts and linting them burns
+minutes under a heap cap.
 
 ### Password access is verified in the proxy, stored hashed, and shared with `bin/`
 `bin/web-auth-store.js` is the single source of truth for the password lock, and

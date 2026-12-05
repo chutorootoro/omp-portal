@@ -244,6 +244,14 @@ bun run lint
 bun test
 ```
 
+`typecheck` and `lint` go through `scripts/check.mjs`: one check runs at a time
+per checkout, the checker's JS heap is capped (`OMP_CHECK_HEAP_MB`, 512), and on
+a root systemd host the check runs in a transient scope capped by
+`OMP_CHECK_MEMORY_MB` (1024) and `OMP_CHECK_SWAP_MB` (1024), so an
+out-of-memory check is killed without taking the panel and its sessions with it.
+On Linux it also refuses to start below `OMP_CHECK_MIN_FREE_MB` (512) free;
+`OMP_CHECK_MIN_FREE_MB=0` overrides that.
+
 Avoid running `bun run build` during local development. It writes to `.next/` and can interfere with the dev server; leave builds for release work.
 
 ## Desktop (Tauri)

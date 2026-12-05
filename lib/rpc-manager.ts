@@ -934,13 +934,15 @@ export class AgentSessionWrapper {
         if (!entry.parentId) {
           // Fork before the first message: create an empty session linked to this one
           const newManager = SessionManager.create(sessionManager.getCwd(), sessionDir);
-          await newManager.newSession({ parentSession: currentSessionFile });
+          // omp 19.4.5 records why a session was made from its parent; a browser
+          // Fork button is a deliberate fork, not a rewind/edit/retry.
+          await newManager.newSession({ parentSession: currentSessionFile, forkTrigger: "fork" });
           await newManager.ensureOnDisk();
           newSessionFile = newManager.getSessionFile() as string;
         } else {
           // Fork after some history: copy path up to (but not including) the fork point
           const sourceManager = await SessionManager.open(currentSessionFile, sessionDir);
-          const forkedPath = sourceManager.createBranchedSession(entry.parentId);
+          const forkedPath = sourceManager.createBranchedSession(entry.parentId, { trigger: "fork" });
           if (!forkedPath) throw new Error("Failed to create forked session");
           newSessionFile = forkedPath;
         }

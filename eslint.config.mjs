@@ -5,7 +5,9 @@ const eslintConfig = [
   ...coreWebVitals,
   ...typescript,
   {
-    ignores: ["**/src-tauri/target", "**/src-tauri/gen"],
+    // `.next*` covers the live distDir and the update staging/previous trees;
+    // generated chunks are not source and take minutes to lint.
+    ignores: ["**/src-tauri/target", "**/src-tauri/gen", "**/.next*/**"],
   },
   {
     rules: {
