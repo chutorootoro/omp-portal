@@ -11,6 +11,8 @@ type LoadState = "idle" | "loading" | "ready";
 /** The restart is scheduled a couple of seconds after the install response. */
 const RESTART_RELOAD_POLL_MS = 1_500;
 const RESTART_RELOAD_TIMEOUT_MS = 120_000;
+/** A tab opened before a release must still surface it without a manual reload. */
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60_000;
 
 function displayVersion(version: string): string {
   return version === "unknown" ? version : `v${version}`;
@@ -87,6 +89,24 @@ export function OmpUpdateIndicator() {
     const controller = new AbortController();
     void loadStatus(controller.signal);
     return () => controller.abort();
+  }, [loadStatus]);
+
+  // Releases are published while the tab stays open; re-check periodically and
+  // as soon as the user comes back to the panel, instead of only on mount.
+  useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void loadStatus();
+    };
+    const timer = setInterval(refreshWhenVisible, UPDATE_CHECK_INTERVAL_MS);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+    window.addEventListener("online", refreshWhenVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
+      window.removeEventListener("online", refreshWhenVisible);
+    };
   }, [loadStatus]);
 
   // The install outlives the tab that started it: a reload must still see the

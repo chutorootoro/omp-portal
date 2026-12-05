@@ -310,6 +310,10 @@ runs two seconds later. The update dialog then polls `/api/updates` until
 land on the build the restarted server actually serves; npm/bun installs report
 `restartScheduled: false` and keep the manual-restart message.
 
+The indicator also re-checks for a release every five minutes and on
+`visibilitychange`/`focus`/`online`, because a tab opened before a release would
+otherwise never learn about it.
+
 ### Development checks are bounded and serialized
 The panel hosts every live `AgentSession` in-process and peaks around 1.5 GB on
 a 2 GB host. `bun run typecheck` / `bun run lint` therefore run through
