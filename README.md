@@ -21,7 +21,7 @@ It is not a separate agent: omp-portal runs omp's own SDK in-process, against th
 
 ## Quick Start
 
-omp-portal serves its API on **Bun**, because that is what the omp SDK requires (it is published as TypeScript sources and imports `bun:` builtins). Install Bun 1.3.14 or newer:
+omp-portal serves its API on **Bun**, because that is what the omp SDK requires (it is published as TypeScript sources and imports `bun:` builtins). Install Bun 1.4.4 or newer:
 
 ```bash
 curl -fsSL https://bun.sh/install | bash        # macOS / Linux
@@ -40,8 +40,14 @@ bun run start
 
 A checkout is also the update path: the panel's update button runs
 `git fetch origin main && git merge --ff-only origin/main`, reinstalls
-dependencies, rebuilds, and restarts the service. Set `OMP_PORTAL_REPO_DIR` if
-the server's working directory is not the checkout, and
+dependencies, builds into `.next-update`, swaps that build over `.next`, and
+restarts the service. Building beside the live distDir keeps the panel serving
+the old build for the whole compile, and the server accepts only one install at
+a time (a second request gets `409`, and `GET /api/updates` reports
+`installing` so a reloaded tab cannot start another build). The update build
+defaults `OMP_BUILD_WORKERS=2` because Next's four static workers can OOM-kill
+the panel on a 2 GB host; raise or lower it from the service environment. Set
+`OMP_PORTAL_REPO_DIR` if the server's working directory is not the checkout, and
 `OMP_PORTAL_RESTART_COMMAND` to override `systemctl restart omp-web`.
 
 **Optional global install** (once the package is published):
@@ -154,7 +160,7 @@ Requests to loopback addresses are never proxied, so a local provider (Ollama, L
 - **Route by role**: assign and switch models per scope of work — the roles omp already uses for subagents, plan mode, and commits.
 - **Try different directions safely**: continue from an earlier message or fork a session into a separate route.
 - **Work across branches**: switch Git worktrees from the sidebar so new sessions and the Explorer follow the checkout you choose.
-- **Chat beside the project**: browse files on the left and preview source, docs, images, audio, and PDFs on the right while the agent works.
+- **Chat beside the project**: browse files on the left and preview source, docs, images, audio, and PDFs on the right while the agent works. Tool output spilled to omp's `local://` files — including 19.x `local://N.log` links — opens in the same viewer.
 - **See session state clearly**: context usage, cost, compaction state, and system prompt details are visible from the top bar.
 - **Configure less from the terminal**: manage providers, logins/API keys, model tests, plugins, and skill switches from the web UI.
 - **Use the interface in your language**: switch between the supported UI languages from the top bar.

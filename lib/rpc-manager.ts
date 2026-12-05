@@ -1,5 +1,5 @@
 import { getSetting } from "@/lib/omp-settings";
-import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
+import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
 import {
   applyResolvedSystemPromptInputs,
   createAgentSession,
@@ -8,8 +8,8 @@ import {
   getAgentDir,
   initTheme,
   SessionManager,
-  Theme,
 } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/render-types";
 import { buildAvailableSlashCommands } from "@oh-my-pi/pi-coding-agent/slash-commands/available-commands";
 import { BUILTIN_SLASH_COMMAND_DEFS } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 import { executeAcpBuiltinSlashCommand, type AcpBuiltinSlashCommandResult } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
@@ -20,7 +20,8 @@ import {
   readRpcSubagentTranscript,
   RpcSubagentRegistry,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
-import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@oh-my-pi/pi-tui";
+import { KeybindingsManager as TuiKeybindingsManager } from "@oh-my-pi/pi-coding-agent/config/keybindings/keybindings";
+import { PLAIN_THEME } from "@oh-my-pi/pi-tui/theme/plain";
 import { randomUUID } from "crypto";
 import { existsSync, realpathSync, writeFileSync } from "fs";
 import { resolve } from "path";
@@ -148,35 +149,18 @@ const CODING_TOOL_NAMES: Record<string, true> = Object.fromEntries(
   PRESET_FULL.map((name) => [name, true]),
 );
 
-// Extensions require a complete Theme, while the web UI applies its own styling.
-class PlainTextTheme extends Theme {
-  constructor() {
-    super(
-      { thinkingXhigh: "" } as ConstructorParameters<typeof Theme>[0],
-      {} as ConstructorParameters<typeof Theme>[1],
-      "truecolor",
-      "unicode",
-      {},
-    );
-  }
-
-  override fg(...[, text]: Parameters<Theme["fg"]>): string { return text; }
-  override bg(...[, text]: Parameters<Theme["bg"]>): string { return text; }
-  override bold(text: string): string { return text; }
-  override italic(text: string): string { return text; }
-  override underline(text: string): string { return text; }
-  override inverse(text: string): string { return text; }
-  override strikethrough(text: string): string { return text; }
-  override getFgAnsi(): string { return ""; }
-  override getBgAnsi(): string { return ""; }
-  override getThinkingBorderColor(): (text: string) => string {
-    return (text) => text;
-  }
-  override getBashModeBorderColor(): (text: string) => string { return (text) => text; }
-}
-
-const PLAIN_TEXT_THEME = new PlainTextTheme();
-const CUSTOM_UI_KEYBINDINGS = new TuiKeybindingsManager(TUI_KEYBINDINGS);
+// Extensions receive a complete Theme, while the web UI applies its own styling.
+// omp 19.2 moved the TUI theme into `@oh-my-pi/pi-tui/theme/*`; the shared
+// colorless theme keeps extension-rendered text free of ANSI escapes.
+const PLAIN_TEXT_THEME: ExtensionTheme = {
+  ...PLAIN_THEME,
+  bold: (text) => text,
+  italic: (text) => text,
+  underline: (text) => text,
+  strikethrough: (text) => text,
+  inverse: (text) => text,
+};
+const CUSTOM_UI_KEYBINDINGS = new TuiKeybindingsManager();
 
 function withExtensionTools(session: AgentSessionLike, toolNames: string[]): string[] {
   if (toolNames.length === 0) return [];
@@ -981,8 +965,10 @@ export class AgentSessionWrapper {
         this.handoffRunning = true;
         notifyRunningChange();
         try {
-          // No result means the handoff was cancelled; the session is untouched.
-          const result = await this.inner.handoff(customInstructions);
+          // omp 19 removed AgentSession.handoff(): a handoff is a compaction
+          // forced with mode "handoff". A cancelled pass resolves without a
+          // committed entry, which the SDK reports as a nullish result.
+          const result = await this.inner.compact(customInstructions, { mode: "handoff" });
           if (!result) return { cancelled: true };
           // The session id and file are unchanged, so only the cached listing
           // (modified time, token counts) has gone stale.
@@ -1538,6 +1524,9 @@ export class AgentSessionWrapper {
           title,
         } as ExtensionUiRequest as AgentEvent);
       },
+      rerenderMessage: () => {},
+      refreshTranscript: () => {},
+      getLinkClicksAvailable: () => false,
       custom: <T = unknown>(factory: unknown, options?: unknown) => this.requestExtensionCustomUi<T>(factory, options),
       pasteToEditor: (text) => {
         this.emit({
@@ -1560,9 +1549,9 @@ export class AgentSessionWrapper {
       setEditorComponent: () => {},
       getEditorComponent: () => undefined,
       get theme() { return PLAIN_TEXT_THEME; },
-      getAllThemes: () => [],
-      getTheme: () => undefined,
-      setTheme: () => ({ success: false, error: "Theme switching is not supported in omp-portal extension UI yet" }),
+      getAllThemes: async () => [],
+      getTheme: async () => undefined,
+      setTheme: async () => ({ success: false, error: "Theme switching is not supported in omp-portal extension UI yet" }),
       getToolsExpanded: () => false,
       setToolsExpanded: () => {},
     };
@@ -1824,7 +1813,7 @@ export async function startRpcSession(
 
   const starting = (async () => {
     // Some extensions access the SDK's global theme even outside the terminal UI.
-    await initTheme(false);
+    await initTheme({});
     const agentDir = getAgentDir();
     const sessionManager = sessionFile
       ? await SessionManager.open(sessionFile, undefined)

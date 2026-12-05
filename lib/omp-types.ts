@@ -3,10 +3,10 @@ import type {
   SessionManager,
   Settings,
   SlashCommandInfo as OmpSlashCommandInfo,
-  Theme,
 } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionTheme } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/render-types";
 import type { GoalModeState } from "@oh-my-pi/pi-coding-agent/goals/state";
-import type { Goal } from "@oh-my-pi/pi-tui/tools/goal";
+import type { Goal } from "@oh-my-pi/pi-coding-agent/tools/details/goal";
 import type { ExtensionAskDialogQuestion, ExtensionAskDialogResult } from "./types";
 
 
@@ -110,27 +110,35 @@ export interface ExtensionUiContextLike {
   input(title: string, placeholder?: string, opts?: DialogOptionsLike): Promise<string | undefined>;
   editor(title: string, prefill?: string, opts?: DialogOptionsLike): Promise<string | undefined>;
   notify(message: string, type?: "info" | "warning" | "error"): void;
-  onTerminalInput(): () => void;
+  onTerminalInput(handler?: (...args: never[]) => unknown): () => void;
   setStatus(key: string, text: string | undefined): void;
   setWorkingMessage(message?: string): void;
-  setWorkingVisible(visible: boolean): void;
-  setWorkingIndicator(options?: { frames?: string[]; intervalMs?: number }): void;
-  setHiddenThinkingLabel(label?: string): void;
+  /** Removed in omp 19.2; kept as a no-op for older extensions. */
+  setWorkingVisible?(visible: boolean): void;
+  /** Removed in omp 19.2; kept as a no-op for older extensions. */
+  setWorkingIndicator?(options?: { frames?: string[]; intervalMs?: number }): void;
+  /** Removed in omp 19.2; kept as a no-op for older extensions. */
+  setHiddenThinkingLabel?(label?: string): void;
   setWidget(key: string, content: string[] | ((...args: never[]) => unknown) | undefined, options?: WidgetOptionsLike): void;
   setFooter(factory: unknown): void;
   setHeader(factory: unknown): void;
   setTitle(title: string): void;
+  rerenderMessage(timestamp: number): void;
+  refreshTranscript(ids: readonly string[]): void;
+  getLinkClicksAvailable(): boolean;
   custom<T = unknown>(...args: unknown[]): Promise<T>;
   pasteToEditor(text: string): void;
   setEditorText(text: string): void;
   getEditorText(): string;
-  addAutocompleteProvider(): void;
-  setEditorComponent(): void;
-  getEditorComponent(): undefined;
-  readonly theme: Theme;
-  getAllThemes(): unknown[];
-  getTheme(name: string): undefined;
-  setTheme(theme: unknown): { success: boolean; error?: string };
+  addAutocompleteProvider(...args: unknown[]): void;
+  /** Removed in omp 19.2; kept as a no-op for older extensions. */
+  setEditorComponent?(): void;
+  /** Removed in omp 19.2; kept as a no-op for older extensions. */
+  getEditorComponent?(): undefined;
+  readonly theme: ExtensionTheme;
+  getAllThemes(): Promise<{ name: string; path?: string }[]>;
+  getTheme(name: string): Promise<ExtensionTheme | undefined>;
+  setTheme(theme: string | ExtensionTheme): Promise<{ success: boolean; error?: string }>;
   getToolsExpanded(): boolean;
   setToolsExpanded(expanded: boolean): void;
 }
@@ -181,12 +189,10 @@ export interface AgentSessionLike {
   navigateTree(targetId: string, options?: { summarize?: boolean }): Promise<NavigateTreeResult>;
   branch(entryId: string): Promise<{ cancelled: boolean }>;
   /**
-   * Generate a handoff document with a oneshot LLM call and commit it as this
-   * session's compaction entry. omp 18 made this in-place: the session keeps
-   * its id and file, and the document becomes the summary that recent history
-   * is kept against. Resolves to `undefined` when the handoff is cancelled.
+   * Compact the active history. omp 19 removed `handoff()`; a handoff is a
+   * compaction forced with `mode: "handoff"`.
    */
-  handoff(customInstructions?: string): Promise<{ document: string; savedPath?: string } | undefined>;
+  compact(customInstructions?: string, options?: { mode?: "handoff" | string; signal?: AbortSignal }): Promise<unknown>;
   setThinkingLevel(level: string | undefined, persist?: boolean): void;
   configuredThinkingLevel(): string | undefined;
   compact(customInstructions?: string): Promise<unknown>;

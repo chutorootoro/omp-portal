@@ -26,6 +26,14 @@ const nextConfig: NextConfig = {
   // into src-tauri/server/.next so packaging never touches the dev `.next/`.
   distDir: process.env.OMP_WEB_DIST_DIR || ".next",
   outputFileTracingRoot: __dirname,
+  // Low-memory self-hosting: Next defaults to four static-generation workers,
+  // which can OOM-kill the panel on a 2 GB machine during a self-update build.
+  experimental: process.env.OMP_BUILD_WORKERS
+    ? { cpus: Math.max(1, Number(process.env.OMP_BUILD_WORKERS) || 1) }
+    : {},
+  // The self-update runs `bun run typecheck` as its own process first, then
+  // skips Next's in-build repeat, which is the memory peak on a small host.
+  typescript: process.env.OMP_SKIP_BUILD_TYPECHECK === "1" ? { ignoreBuildErrors: true } : {},
   serverExternalPackages: [
     "undici",
     "@oh-my-pi/pi-coding-agent",

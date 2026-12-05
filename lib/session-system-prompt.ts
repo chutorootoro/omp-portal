@@ -5,8 +5,8 @@ import { resolvePromptInput } from "@oh-my-pi/pi-coding-agent/system-prompt";
  * `SYSTEM.md` / `APPEND_SYSTEM.md` resolution for omp-portal sessions.
  *
  * The `omp` CLI resolves both files before it creates a session — project-local
- * first (`.omp/`, `.claude/`, `.codex/`, `.gemini/`), then user-level
- * (`~/.omp/agent/`, …) — and hands the text to `createAgentSession` as
+ * `.omp/` first, then the user-level agent directory (`~/.omp/agent/`, …) —
+ * and hands the text to `createAgentSession` as
  * `customSystemPrompt` / `appendSystemPrompt`. omp-portal builds its own session
  * options in `lib/rpc-manager.ts`, so a browser session used to silently drop
  * every prompt file the same user gets in the terminal (issue #28).

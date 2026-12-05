@@ -108,6 +108,7 @@ lib/
   project-trust.ts     gates a project's executable resources
   rpc-manager.ts       AgentSessionWrapper + registry + startRpcSession
   session-reader.ts    session listing + path cache + buildSessionContext adapter
+  session-local-files.ts  resolves a session's `local://` artifacts for /api/files
   session-system-prompt.ts  SYSTEM.md / APPEND_SYSTEM.md resolution per session cwd
   session-title.ts     thin wrapper over omp's own title generator
   tool-presets.ts      PRESET_NONE/DEFAULT/FULL + getPresetFromTools()
@@ -155,6 +156,14 @@ hooks/
   uses — with a browser-backed `ExtensionUIContext` layered on top. Do not
   reimplement the action set; a mismatch shows up as extensions silently doing
   nothing.
+
+### omp SDK 19.4 (omp 19) migration
+The panel tracks omp's SDK (`@oh-my-pi/*` ~19.4.4; Bun >=1.4.4). Breaking changes that shaped this code:
+- `AgentSession.handoff()` was removed: `/handoff` calls `compact(focus, { mode: "handoff" })` (`lib/rpc-manager.ts`).
+- omp 19.2 moved the old TUI: keybindings live in `@oh-my-pi/pi-coding-agent/config/keybindings/*`, theme helpers in `.../ui/theme/service`, settings metadata in `.../config/settings-defs`; `@oh-my-pi/pi-tui` is the JSX host. The browser supplies the colorless `PLAIN_THEME` plus text helpers, never ANSI.
+- omp 19.3 narrowed prompt discovery to `.omp` plus the agent directory; `lib/session-system-prompt.ts` delegates to the SDK and adds no roots.
+- Spilled tool output is `local://<name>` under `<session-file-without-.jsonl>/local/`. `/api/files?...&local=<name>&sessionId=<id>` resolves it through `lib/session-local-files.ts`; chat markdown turns the URI into a file tab.
+- Self-update builds cap static workers with `OMP_BUILD_WORKERS` (the update command defaults to 2): four workers can OOM-kill the panel on a 2 GB host.
 
 ### One runtime, many requests (`lib/omp-runtime.ts`)
 omp's CLI builds `Settings` + `AuthStorage` + `ModelRegistry` once per process.
@@ -275,6 +284,16 @@ Newer omp emits `compaction_start` / `compaction_end`; older versions emitted `a
 - API-key status endpoints must never return the raw key.
 - `models.yml` is YAML: `/api/models-config` parses whichever of `models.yml` / `models.yaml` / `models.json` exists and always writes back `models.yml`.
 - A header value in `models.yml` that names an environment variable is written as the **bare name** (`X-Token: MY_VAR`), not `$MY_VAR`.
+
+### Self-update builds aside and installs are serialized
+`POST /api/updates` runs at most one install per server process: the in-flight
+promise lives on `globalThis.__ompUpdateInstall`, a second request gets `409`,
+and `GET /api/updates` reports `installing` so a reloaded tab cannot start a
+second build. A git update builds with `OMP_WEB_DIST_DIR=.next-update` (never
+the live `.next` — Next cleans its distDir at build start), snapshots and
+restores `tsconfig.json` / `next-env.d.ts` because Next rewrites both for a
+custom distDir, then renames the staging tree over `.next` and schedules the
+restart. The `.next-update` and `.next-previous` directories are gitignored.
 
 ### Password access is verified in the proxy, stored hashed, and shared with `bin/`
 `bin/web-auth-store.js` is the single source of truth for the password lock, and

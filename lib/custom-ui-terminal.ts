@@ -10,6 +10,9 @@ export interface HeadlessCustomUiTerminal {
 export interface HeadlessCustomUiTui {
   readonly terminal: HeadlessCustomUiTerminal;
   requestRender(force?: boolean): void;
+  /** omp 19.2 factories receive a UI host; these two only need to be callable. */
+  size(): { readonly columns: number; readonly rows: number };
+  suspend<R>(run: () => Promise<R>): Promise<R>;
 }
 
 export function createHeadlessCustomUiTui(
@@ -23,5 +26,10 @@ export function createHeadlessCustomUiTui(
     kittyProtocolActive: false as const,
   });
 
-  return Object.freeze({ terminal, requestRender });
+  return Object.freeze({
+    terminal,
+    requestRender,
+    size: () => ({ columns, rows }),
+    suspend: <R>(run: () => Promise<R>) => run(),
+  });
 }
