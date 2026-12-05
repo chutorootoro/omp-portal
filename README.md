@@ -10,7 +10,8 @@
 </p>
 
 <p align="center">
-  Fork of <a href="https://github.com/agegr/pi-web">pi-web</a> by <a href="https://github.com/agegr">@agegr</a> 
+  Fork of <a href="https://github.com/ddallabenetta/omp-web">omp-web</a> by <a href="https://github.com/ddallabenetta">@ddallabenetta</a>,
+  itself a fork of <a href="https://github.com/agegr/pi-web">pi-web</a> by <a href="https://github.com/agegr">@agegr</a>
 </p>
 
 
