@@ -269,7 +269,8 @@ package-manager download that fails in a GUI app), no client-only stats UI —
 while keeping the agent's PDF and browser tools (mupdf, puppeteer-core).
 Payload ~700MB, dmg ~250MB.
 
-Pushing a `v*` tag triggers `.github/workflows/publish-desktop.yml`: it builds
+Pushing a `v*` tag starts `.github/workflows/publish-desktop.yml`, which is
+skipped unless the repository variable `PUBLISH_DESKTOP` is `true`. It builds
 macOS (universal) and Windows bundles, uploads them to a GitHub release with
 Ed25519 signatures, and generates the updater manifest (`latest.json`). The
 updater fetches

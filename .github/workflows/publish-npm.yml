@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   publish:
+    # Opt-in: publishing needs an npm scope/trusted publisher for the scoped package.
+    if: ${{ vars.PUBLISH_NPM == 'true' }}
     name: Build and publish to npm
     runs-on: ubuntu-latest
     environment: npm

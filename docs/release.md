@@ -7,17 +7,18 @@ This repo publishes two artifacts for each release:
 
 Use this checklist from a clean `main` checkout.
 
-## Automated npm publishing
+## Optional npm publishing
 
-Pushing a version tag matching `v*` starts
-`.github/workflows/publish-npm.yml`. The workflow:
+A version tag matching `v*` starts `.github/workflows/publish-npm.yml`, but its
+job is skipped unless the repository variable `PUBLISH_NPM` is `true`. The
+workflow:
 
 1. Checks that the tag version matches `package.json`.
 2. Installs dependencies with Bun and runs the production build.
 3. Publishes `@chutorootoro/omp-portal` to npm with provenance.
 
-Before the first release, configure npm trusted publishing for
-`chutorootoro/omp-portal`:
+Before enabling it, create the `@chutorootoro` npm scope and configure trusted
+publishing for `@chutorootoro/omp-portal`:
 
 - workflow file: `.github/workflows/publish-npm.yml`
 - GitHub environment: `npm`
@@ -25,7 +26,8 @@ Before the first release, configure npm trusted publishing for
 
 The npm package must be configured to trust this repository and workflow, and
 the repository's `npm` environment must permit the release job to run. No npm
-token is stored in GitHub Actions.
+token is stored in GitHub Actions. Set the repository variable
+`PUBLISH_NPM=true` only after that setup.
 
 
 ## Automated omp dependency releases
