@@ -1,9 +1,19 @@
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
-import { getOmpWebUpdateStatus, installOmpWebUpdate } from "@/lib/omp-updates";
+import {
+  getOmpWebUpdateStatus,
+  installOmpWebUpdate,
+  isOmpWebUpdateInstalling,
+  OmpUpdateInProgressError,
+} from "@/lib/omp-updates";
 import { redactNpxOutput } from "@/lib/npx";
 
 export const dynamic = "force-dynamic";
+
+const UPDATE_ALREADY_RUNNING = {
+  error: "An omp-portal update is already running",
+  installing: true,
+} as const;
 
 export async function GET(req: Request) {
   if (!isApiRequestAllowed(req)) {
@@ -30,6 +40,10 @@ export async function POST(req: Request) {
   }
 
   try {
+    if (isOmpWebUpdateInstalling()) {
+      return NextResponse.json(UPDATE_ALREADY_RUNNING, { status: 409 });
+    }
+
     const status = await getOmpWebUpdateStatus();
     if (!status.install.canInstall) {
       return NextResponse.json(
@@ -50,6 +64,12 @@ export async function POST(req: Request) {
       command: status.install.command,
     });
   } catch (error: unknown) {
+    const errorCode = error !== null && typeof error === "object" && "code" in error && typeof error.code === "string"
+      ? error.code
+      : undefined;
+    if (error instanceof OmpUpdateInProgressError || errorCode === "omp-update-in-progress") {
+      return NextResponse.json(UPDATE_ALREADY_RUNNING, { status: 409 });
+    }
     const detail = error as { stdout?: string; stderr?: string; message?: string };
     const output = redactNpxOutput(`${detail.stdout ?? ""}${detail.stderr ?? ""}`).trim();
     const message = error instanceof Error ? error.message : String(error);

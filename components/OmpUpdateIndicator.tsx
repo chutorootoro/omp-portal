@@ -52,7 +52,7 @@ export function OmpUpdateIndicator() {
 
 
   const loadStatus = useCallback(async (signal?: AbortSignal) => {
-    setLoadState("loading");
+    setLoadState((current) => (current === "ready" ? current : "loading"));
     try {
       const response = await fetch("/api/updates", { cache: "no-store", signal });
       if (!response.ok) return;
@@ -69,6 +69,18 @@ export function OmpUpdateIndicator() {
     void loadStatus(controller.signal);
     return () => controller.abort();
   }, [loadStatus]);
+
+  // The install outlives the tab that started it: a reload must still see the
+  // server-side in-flight state instead of offering a second build.
+  useEffect(() => {
+    setInstalling(status?.installing ?? false);
+  }, [status]);
+
+  useEffect(() => {
+    if (!installing) return;
+    const timer = setInterval(() => { void loadStatus(); }, 5000);
+    return () => clearInterval(timer);
+  }, [installing, loadStatus]);
 
   useEffect(() => () => {
     clearTimeout(copiedTimerRef.current ?? undefined);
@@ -119,7 +131,9 @@ export function OmpUpdateIndicator() {
         body: "{}",
       });
       const body = await response.json().catch(() => ({})) as { error?: string; installedVersion?: string };
-      if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+      if (!response.ok) {
+        throw new Error(response.status === 409 ? t("updates.inProgress") : body.error ?? `HTTP ${response.status}`);
+      }
       setMessage({
         kind: "success",
         text: t("updates.installed", { version: displayVersion(body.installedVersion ?? release.version) }),
@@ -129,6 +143,7 @@ export function OmpUpdateIndicator() {
         kind: "error",
         text: error instanceof Error ? error.message : String(error),
       });
+      void loadStatus();
     } finally {
       setInstalling(false);
     }

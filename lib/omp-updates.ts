@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { getSafeNpxEnv, redactNpxOutput } from "@/lib/npx";
@@ -18,8 +18,16 @@ export const OMP_PORTAL_GITHUB_RELEASE_API_URL = `https://api.github.com/repos/$
 const RELEASE_CACHE_SECONDS = 60;
 const REQUEST_TIMEOUT_MS = 12_000;
 const GIT_TIMEOUT_MS = 120_000;
-const BUILD_TIMEOUT_MS = 600_000;
+const BUILD_TIMEOUT_MS = 900_000;
+const TYPECHECK_TIMEOUT_MS = 300_000;
 const MAX_CHANGELOG_LENGTH = 40_000;
+/**
+ * Updates are compiled into a sibling distDir and swapped in only after the
+ * build succeeds, so a 5-minute build never pulls the live `.next` apart
+ * underneath the running server.
+ */
+const STAGING_DIST_DIR = ".next-update";
+const PREVIOUS_DIST_DIR = ".next-previous";
 const execFileAsync = promisify(execFile);
 
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
@@ -52,6 +60,33 @@ interface InstallOptions {
   manager: UpdateManager;
   repoDir?: string;
   env?: NodeJS.ProcessEnv;
+}
+
+interface OmpUpdateInstallState {
+  startedAt: string;
+  promise?: Promise<OmpWebUpdateInstallResult>;
+}
+
+declare global {
+  var __ompUpdateInstall: OmpUpdateInstallState | undefined;
+}
+
+/** A second POST must not start another build on top of a running install. */
+export class OmpUpdateInProgressError extends Error {
+  readonly code = "omp-update-in-progress";
+
+  constructor() {
+    super("An omp-portal update is already running");
+    this.name = "OmpUpdateInProgressError";
+  }
+}
+
+export function isOmpWebUpdateInstalling(): boolean {
+  return globalThis.__ompUpdateInstall !== undefined;
+}
+
+export function getOmpWebUpdateInstallStartedAt(): string | null {
+  return globalThis.__ompUpdateInstall?.startedAt ?? null;
 }
 
 export interface OmpWebUpdateInstallResult {
@@ -298,6 +333,8 @@ export async function getOmpWebUpdateStatus(options: UpdateStatusOptions = {}): 
     updateAvailable,
     availability,
     install,
+    installing: isOmpWebUpdateInstalling(),
+    installStartedAt: getOmpWebUpdateInstallStartedAt() ?? undefined,
     checkedAt: new Date().toISOString(),
   };
 }
@@ -307,6 +344,7 @@ async function runUpdateCommand(
   args: string[],
   timeout: number,
   cwd?: string,
+  extraEnv: Record<string, string | undefined> = {},
 ): Promise<string> {
   const result = await execFileAsync(executable, args, {
     timeout,
@@ -316,9 +354,65 @@ async function runUpdateCommand(
       CI: "1",
       NPM_CONFIG_UPDATE_NOTIFIER: "false",
       npm_config_yes: "true",
+      ...extraEnv,
     }),
   });
   return `${result.stdout ?? ""}${result.stderr ?? ""}`;
+}
+
+interface BuildFileSnapshot {
+  path: string;
+  contents: string | null;
+}
+
+function readTextFile(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `next build` rewrites tsconfig.json and next-env.d.ts for whatever distDir
+ * it is given. Snapshot both so a staged update leaves the checkout clean and
+ * typechecking keeps pointing at the final `.next` directory.
+ */
+function snapshotBuildConfig(dir: string): BuildFileSnapshot[] {
+  return ["tsconfig.json", "next-env.d.ts"].map((name) => ({
+    path: join(dir, name),
+    contents: readTextFile(join(dir, name)),
+  }));
+}
+
+function restoreBuildConfig(snapshot: BuildFileSnapshot[]): void {
+  for (const file of snapshot) {
+    const current = readTextFile(file.path);
+    if (file.contents === null) {
+      if (current !== null) rmSync(file.path, { force: true });
+    } else if (current !== file.contents) {
+      writeFileSync(file.path, file.contents);
+    }
+  }
+}
+
+function swapStagedDistDir(dir: string): void {
+  const staging = join(dir, STAGING_DIST_DIR);
+  if (!existsSync(join(staging, "BUILD_ID"))) {
+    throw new Error(`The update build produced no output in ${staging}`);
+  }
+  const live = join(dir, ".next");
+  const previous = join(dir, PREVIOUS_DIST_DIR);
+  rmSync(previous, { recursive: true, force: true });
+  const hadLive = existsSync(live);
+  if (hadLive) renameSync(live, previous);
+  try {
+    renameSync(staging, live);
+  } catch (error) {
+    if (hadLive) renameSync(previous, live);
+    throw error;
+  }
+  rmSync(previous, { recursive: true, force: true });
 }
 
 function scheduleRestart(env: NodeJS.ProcessEnv): void {
@@ -332,7 +426,7 @@ function scheduleRestart(env: NodeJS.ProcessEnv): void {
   child.unref();
 }
 
-export async function installOmpWebUpdate({ manager, repoDir, env = process.env }: InstallOptions): Promise<OmpWebUpdateInstallResult> {
+async function performOmpWebUpdateInstall({ manager, repoDir, env = process.env }: InstallOptions): Promise<OmpWebUpdateInstallResult> {
   if (manager === "git") {
     const dir = repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd();
     if (!existsSync(join(dir, ".git"))) throw new Error(`${dir} is not a git checkout`);
@@ -341,7 +435,37 @@ export async function installOmpWebUpdate({ manager, repoDir, env = process.env 
     output.push(await runUpdateCommand("git", ["-C", dir, "fetch", "--prune", "origin", "main"], GIT_TIMEOUT_MS));
     output.push(await runUpdateCommand("git", ["-C", dir, "merge", "--ff-only", "origin/main"], GIT_TIMEOUT_MS));
     output.push(await runUpdateCommand("bun", ["install", "--frozen-lockfile"], BUILD_TIMEOUT_MS, dir));
-    output.push(await runUpdateCommand("bun", ["run", "build"], BUILD_TIMEOUT_MS, dir));
+
+    const staging = join(dir, STAGING_DIST_DIR);
+    mkdirSync(staging, { recursive: true });
+    const liveCache = join(dir, ".next", "cache");
+    const stagingCache = join(staging, "cache");
+    if (!existsSync(stagingCache) && existsSync(liveCache)) {
+      // A cold production build of this repo takes ~8 minutes because the
+      // webpack cache lives inside the distDir. Move the previous cache into
+      // the staging tree so the update stays incremental; a failed build keeps
+      // it there for the retry.
+      renameSync(liveCache, stagingCache);
+    }
+
+    const buildConfig = snapshotBuildConfig(dir);
+    try {
+      // Next's in-build TypeScript pass peaks above the whole process budget
+      // on a 2 GB host. Run the same check as its own process first, then tell
+      // the build to skip the duplicate.
+      output.push(await runUpdateCommand("bun", ["run", "typecheck"], TYPECHECK_TIMEOUT_MS, dir));
+      output.push(await runUpdateCommand("bun", ["run", "build"], BUILD_TIMEOUT_MS, dir, {
+        OMP_WEB_DIST_DIR: STAGING_DIST_DIR,
+        OMP_SKIP_BUILD_TYPECHECK: "1",
+        // Four static-generation workers can OOM the panel on a 2 GB host;
+        // operators can raise this from the service environment.
+        OMP_BUILD_WORKERS: process.env.OMP_BUILD_WORKERS ?? "2",
+      }));
+    } finally {
+      restoreBuildConfig(buildConfig);
+    }
+
+    swapStagedDistDir(dir);
     scheduleRestart(env);
     return { output: redactNpxOutput(output.join("\n")).trim().slice(-2000) };
   }
@@ -357,4 +481,16 @@ export async function installOmpWebUpdate({ manager, repoDir, env = process.env 
     }),
   });
   return { output: redactNpxOutput(`${result.stdout ?? ""}${result.stderr ?? ""}`).slice(-2000) };
+}
+
+export function installOmpWebUpdate(options: InstallOptions): Promise<OmpWebUpdateInstallResult> {
+  if (globalThis.__ompUpdateInstall) return Promise.reject(new OmpUpdateInProgressError());
+
+  const state: OmpUpdateInstallState = { startedAt: new Date().toISOString() };
+  globalThis.__ompUpdateInstall = state;
+  const promise = performOmpWebUpdateInstall(options).finally(() => {
+    if (globalThis.__ompUpdateInstall === state) globalThis.__ompUpdateInstall = undefined;
+  });
+  state.promise = promise;
+  return promise;
 }

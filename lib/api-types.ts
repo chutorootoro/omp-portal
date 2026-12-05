@@ -193,6 +193,9 @@ export interface OmpWebUpdateResponse {
   updateAvailable: boolean;
   availability: OmpWebUpdateAvailability;
   install: OmpWebInstallPlan;
+  /** True while this server process is running an install/build. */
+  installing: boolean;
+  installStartedAt?: string;
   checkedAt: string;
 }
 

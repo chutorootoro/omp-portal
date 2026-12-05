@@ -20,6 +20,7 @@ export const zhCNLocale: LocalePlugin = {
     "updates.viewRelease": "查看发布",
     "updates.install": "安装更新",
     "updates.installing": "正在安装…",
+    "updates.inProgress": "已有更新正在进行，请等待完成。",
     "updates.installed": "已安装 omp-portal {version}。重启 omp-portal 以完成更新。",
     "updates.manual": "运行以下任一命令更新 omp-portal：",
     "updates.copyCommand": "复制命令",
