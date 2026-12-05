@@ -91,7 +91,7 @@ export default function LoginPage() {
           )}
         </form>
 
-        <div className="footer">omp-web</div>
+        <div className="footer">omp-portal</div>
       </div>
     </div>
     </>

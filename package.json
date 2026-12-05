@@ -1,14 +1,14 @@
 {
-  "name": "omp-web",
-  "version": "0.5.1",
+  "name": "@chutorootoro/omp-portal",
+  "version": "0.6.0",
   "description": "Web view for the omp (oh-my-pi) coding agent CLI",
-  "homepage": "https://github.com/ddallabenetta/omp-web#readme",
+  "homepage": "https://github.com/chutorootoro/omp-portal#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ddallabenetta/omp-web.git"
+    "url": "git+https://github.com/chutorootoro/omp-portal.git"
   },
   "bugs": {
-    "url": "https://github.com/ddallabenetta/omp-web/issues"
+    "url": "https://github.com/chutorootoro/omp-portal/issues"
   },
   "keywords": [
     "omp",
@@ -22,7 +22,7 @@
     "bun": ">=1.3.14"
   },
   "bin": {
-    "omp-web": "bin/omp-web.js"
+    "omp-portal": "bin/omp-portal.js"
   },
   "files": [
     "bin",

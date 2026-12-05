@@ -4,17 +4,17 @@ import { writePrivateFileAtomicSync } from "./atomic-file";
 import type { ProjectTrustStatus } from "./api-types";
 
 /**
- * Project trust for omp-web.
+ * Project trust for omp-portal.
  *
  * The `omp` CLI executes a repository's `.omp/extensions`, `.omp/hooks`,
  * `.omp/tools` and `.mcp.json` because the user deliberately ran it inside that
- * repository. omp-web reaches the same code from a browser tab: merely opening
+ * repository. omp-portal reaches the same code from a browser tab: merely opening
  * a project in the sidebar would otherwise run repository-controlled code on
  * the machine hosting the server.
  *
- * omp has no trust store of its own, so omp-web keeps one and gates the
+ * omp has no trust store of its own, so omp-portal keeps one and gates the
  * *code-bearing* project resources behind it. Trust decisions live next to the
- * agent config so they survive restarts and are shared by every omp-web
+ * agent config so they survive restarts and are shared by every omp-portal
  * instance pointed at the same agent directory.
  */
 
@@ -138,7 +138,7 @@ export interface DiscoveredProjectCode<TTool extends DiscoveredToolPath> {
  *
  * Returns `undefined` when the project has nothing that requires trust, or when
  * the user already trusted it — both leave omp on its normal load path so
- * omp-web sessions behave exactly like `omp` in a terminal.
+ * omp-portal sessions behave exactly like `omp` in a terminal.
  *
  * The caller supplies the discovered paths (omp's own `discoverSessionExtensionPaths`
  * / `discoverCustomToolPaths` results) so user-level extensions keep working:

@@ -3,8 +3,8 @@ import type { MetadataRoute } from "next";
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
-    name: "omp-web",
-    short_name: "omp-web",
+    name: "omp-portal",
+    short_name: "omp-portal",
     description: "Local web view for the omp (oh-my-pi) coding agent",
     start_url: "/",
     scope: "/",

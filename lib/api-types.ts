@@ -167,12 +167,13 @@ export interface OmpWebPackageInfo {
 
 export type OmpWebInstallPlanReason =
   | "disabled"
-  | "latest-package-unavailable"
-  | "current-version-unknown";
+  | "update-source-unavailable"
+  | "current-version-unknown"
+  | "repository-unavailable";
 
 export interface OmpWebInstallPlan {
   canInstall: boolean;
-  manager: "bun" | "npm";
+  manager: "bun" | "npm" | "git";
   command: string;
   alternateCommand: string;
   packageVersion?: string;
@@ -196,7 +197,7 @@ export interface OmpWebUpdateResponse {
 }
 
 /**
- * State of omp-web's password lock, as served by `GET /api/web-access`.
+ * State of omp-portal's password lock, as served by `GET /api/web-access`.
  *
  * Re-exported from the credential store so the settings panel and the store
  * cannot drift; the import is type-only, so nothing from `bin/` reaches the

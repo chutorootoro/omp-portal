@@ -136,7 +136,7 @@ jobs:
           fs.writeFileSync('package.json', `${JSON.stringify(packageJson, null, 2)}\n`);
           NODE
 
-      - name: Bump the omp-web version
+      - name: Bump the omp-portal version
         id: package
         if: steps.plan.outputs.proceed == 'true'
         env:
@@ -148,11 +148,11 @@ jobs:
           const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
           const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(packageJson.version);
           if (!match) {
-            throw new Error(`Unexpected omp-web version: ${packageJson.version}`);
+            throw new Error(`Unexpected omp-portal version: ${packageJson.version}`);
           }
           const [major, minor, patch] = match.slice(1).map(Number);
-          // omp-web serves omp's own SDK in-process, so a new omp major moves
-          // the surface under omp-web's users too. That earns a minor bump; a
+          // omp-portal serves omp's own SDK in-process, so a new omp major moves
+          // the surface under omp-portal's users too. That earns a minor bump; a
           // routine refresh within the same major stays a patch.
           const ompMajor = (version) => /^(\d+)\./.exec(version || '')?.[1];
           const nextMajor = ompMajor(process.env.OMP_VERSION);
@@ -194,7 +194,7 @@ jobs:
             note="The workflow refreshed \`bun.lock\`, then ran \`bun run typecheck\` and \`bun test\` against the new SDK. Both passed."
             echo "draft=false" >> "$GITHUB_OUTPUT"
           else
-            note=":warning: \`bun run typecheck\` or \`bun test\` failed against omp \`$OMP_VERSION\`, so this PR is a **draft**: the release needs source changes in omp-web before it can merge. The failing output is in [the workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
+            note=":warning: \`bun run typecheck\` or \`bun test\` failed against omp \`$OMP_VERSION\`, so this PR is a **draft**: the release needs source changes in omp-portal before it can merge. The failing output is in [the workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
             echo "draft=true" >> "$GITHUB_OUTPUT"
           fi
           {
@@ -219,12 +219,12 @@ jobs:
 
             Upstream release: [${{ steps.release.outputs.tag }}](${{ steps.release.outputs.url }})
 
-            When merged, this PR will release `omp-web@${{ steps.package.outputs.version }}` with a note for `oh-my-pi v${{ steps.release.outputs.version }}`.
+            When merged, this PR will release `@chutorootoro/omp-portal@${{ steps.package.outputs.version }}` with a note for `oh-my-pi v${{ steps.release.outputs.version }}`.
 
             ${{ steps.report.outputs.note }}
 
   release:
-    name: Release omp-web
+    name: Release omp-portal
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.merged == true &&
@@ -248,7 +248,7 @@ jobs:
           const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
           const packageVersion = packageJson.version;
           if (!/^\d+\.\d+\.\d+$/.test(packageVersion)) {
-            throw new Error(`Unexpected omp-web version: ${packageVersion}`);
+            throw new Error(`Unexpected omp-portal version: ${packageVersion}`);
           }
 
           const names = [
@@ -293,7 +293,7 @@ jobs:
           gh release create "$tag" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$TARGET_SHA" \
-            --title "omp-web $tag" \
+            --title "omp-portal $tag" \
             --notes "Updated oh-my-pi to v${OMP_VERSION}."
           echo "created=true" >> "$GITHUB_OUTPUT"
 

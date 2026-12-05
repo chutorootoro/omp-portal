@@ -1,6 +1,6 @@
 export const metadata = {
-  title: "Sign in · omp-web",
-  description: "Sign in to omp-web",
+  title: "Sign in · omp-portal",
+  description: "Sign in to omp-portal",
 };
 
 export default function LoginLayout({

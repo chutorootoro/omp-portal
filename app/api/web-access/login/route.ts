@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
   if (decision !== "allow") {
     return NextResponse.json(
       { error: "Invalid credentials" },
-      { status: 401, headers: { "WWW-Authenticate": 'Basic realm="omp-web", charset="UTF-8"' } },
+      { status: 401, headers: { "WWW-Authenticate": 'Basic realm="omp-portal", charset="UTF-8"' } },
     );
   }
 

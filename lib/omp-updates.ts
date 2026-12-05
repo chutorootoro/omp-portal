@@ -1,4 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { getSafeNpxEnv, redactNpxOutput } from "@/lib/npx";
 import type {
@@ -8,12 +10,14 @@ import type {
   OmpWebUpdateResponse,
 } from "@/lib/api-types";
 
-export const OMP_WEB_GITHUB_RELEASE_API_URL = "https://api.github.com/repos/ddallabenetta/omp-web/releases/latest";
-export const OMP_WEB_NPM_LATEST_URL = "https://registry.npmjs.org/omp-web/latest";
+export const OMP_PORTAL_REPOSITORY = "chutorootoro/omp-portal";
+export const OMP_PORTAL_PACKAGE = "@chutorootoro/omp-portal";
+export const OMP_PORTAL_GITHUB_RELEASE_API_URL = `https://api.github.com/repos/${OMP_PORTAL_REPOSITORY}/releases/latest`;
 
 const RELEASE_CACHE_SECONDS = 60 * 60;
 const REQUEST_TIMEOUT_MS = 12_000;
-const UPDATE_TIMEOUT_MS = 120_000;
+const GIT_TIMEOUT_MS = 120_000;
+const BUILD_TIMEOUT_MS = 600_000;
 const MAX_CHANGELOG_LENGTH = 40_000;
 const execFileAsync = promisify(execFile);
 
@@ -35,23 +39,28 @@ interface GitHubReleasePayload {
   published_at?: unknown;
 }
 
-interface NpmPackagePayload {
-  version?: unknown;
-}
-
 interface UpdateStatusOptions {
   currentAppVersion?: string;
   fetcher?: Fetcher;
   env?: NodeJS.ProcessEnv;
   runtime?: "bun" | "node";
+  repoDir?: string;
 }
 
 interface InstallOptions {
   manager: UpdateManager;
+  repoDir?: string;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface OmpWebUpdateInstallResult {
   output: string;
+}
+
+class UpdateSourceError extends Error {
+  constructor(readonly status: number) {
+    super(`Update source returned HTTP ${status}`);
+  }
 }
 
 function parseVersion(value: unknown): ParsedVersion | null {
@@ -116,14 +125,14 @@ function isNewerVersion(latest: string | null, current: string | null): boolean 
 
 function releaseFromPayload(payload: GitHubReleasePayload): OmpWebReleaseInfo {
   const version = canonicalVersion(payload.tag_name);
-  if (!version) throw new Error("The omp-web release did not contain a valid version tag");
+  if (!version) throw new Error("The omp-portal release did not contain a valid version tag");
 
   const tagName = typeof payload.tag_name === "string" && payload.tag_name.trim()
     ? payload.tag_name.trim()
     : `v${version}`;
-  const htmlUrl = typeof payload.html_url === "string" && payload.html_url.startsWith("https://github.com/ddallabenetta/omp-web/")
+  const htmlUrl = typeof payload.html_url === "string" && payload.html_url.startsWith(`https://github.com/${OMP_PORTAL_REPOSITORY}/`)
     ? payload.html_url
-    : `https://github.com/ddallabenetta/omp-web/releases/tag/${encodeURIComponent(tagName)}`;
+    : `https://github.com/${OMP_PORTAL_REPOSITORY}/releases/tag/${encodeURIComponent(tagName)}`;
   const body = typeof payload.body === "string" ? payload.body.slice(0, MAX_CHANGELOG_LENGTH) : "";
 
   return {
@@ -143,14 +152,9 @@ function releaseFromPackage(version: string): OmpWebReleaseInfo {
     tagName,
     name: tagName,
     body: "",
-    htmlUrl: `https://github.com/ddallabenetta/omp-web/releases/tag/${encodeURIComponent(tagName)}`,
+    htmlUrl: `https://github.com/${OMP_PORTAL_REPOSITORY}/releases/tag/${encodeURIComponent(tagName)}`,
     publishedAt: null,
   };
-}
-
-function publishedPackageFromPayload(payload: NpmPackagePayload): OmpWebPackageInfo | null {
-  const version = canonicalVersion(payload.version);
-  return version ? { version } : null;
 }
 
 async function fetchJson(url: string, fetcher: Fetcher): Promise<unknown> {
@@ -160,69 +164,92 @@ async function fetchJson(url: string, fetcher: Fetcher): Promise<unknown> {
     const response = await fetcher(url, {
       headers: {
         Accept: "application/json",
-        "User-Agent": "omp-web-update-check",
+        "User-Agent": "omp-portal-update-check",
       },
       signal: controller.signal,
       // Next.js caches this server-side request so every browser tab does not
       // consume a GitHub API request. The injected fetcher in tests ignores it.
       next: { revalidate: RELEASE_CACHE_SECONDS },
     } as RequestInit & { next: { revalidate: number } });
-    if (!response.ok) throw new Error(`Update source returned HTTP ${response.status}`);
+    if (!response.ok) throw new UpdateSourceError(response.status);
     return await response.json() as unknown;
   } finally {
     clearTimeout(timeout);
   }
 }
 
-function selectManager(env: NodeJS.ProcessEnv, runtime: "bun" | "node"): UpdateManager {
-  if (env.OMP_WEB_UPDATE_MANAGER === "npm") return "npm";
-  if (env.OMP_WEB_UPDATE_MANAGER === "bun") return "bun";
+function shellQuote(value: string): string {
+  return /^[A-Za-z0-9_./:-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function selectManager(env: NodeJS.ProcessEnv, runtime: "bun" | "node", repoDir: string): UpdateManager {
+  const explicit = env.OMP_PORTAL_UPDATE_MODE ?? env.OMP_WEB_UPDATE_MANAGER;
+  if (explicit === "git" || explicit === "npm" || explicit === "bun") return explicit;
+  // A source checkout updates in place: no registry or global install involved.
+  if (existsSync(join(repoDir, ".git"))) return "git";
   if (env.npm_config_user_agent?.toLowerCase().includes("npm")) return "npm";
   return runtime === "node" ? "npm" : "bun";
 }
 
-function commandForManager(manager: UpdateManager): { executable: string; args: string[]; command: string } {
+export function commandForManager(
+  manager: UpdateManager,
+  repoDir: string,
+): { executable: string; args: string[]; command: string } {
+  if (manager === "git") {
+    const dir = shellQuote(repoDir);
+    return {
+      executable: "git",
+      args: ["-C", repoDir, "merge", "--ff-only", "origin/main"],
+      command: `git -C ${dir} fetch origin main && git -C ${dir} merge --ff-only origin/main && bun install --frozen-lockfile && bun run build`,
+    };
+  }
   if (manager === "npm") {
     const executable = process.platform === "win32" ? "npm.cmd" : "npm";
-    const args = ["install", "--global", "omp-web@latest", "--no-audit", "--no-fund"];
-    return { executable, args, command: "npm install --global omp-web@latest" };
+    const args = ["install", "--global", `${OMP_PORTAL_PACKAGE}@latest`, "--no-audit", "--no-fund"];
+    return { executable, args, command: `npm install --global ${OMP_PORTAL_PACKAGE}@latest` };
   }
   const executable = process.platform === "win32" ? "bun.exe" : "bun";
-  const args = ["add", "--global", "omp-web@latest"];
-  return { executable, args, command: "bun add --global omp-web@latest" };
+  const args = ["add", "--global", `${OMP_PORTAL_PACKAGE}@latest`];
+  return { executable, args, command: `bun add --global ${OMP_PORTAL_PACKAGE}@latest` };
 }
 
 export function buildInstallPlan({
   currentAppVersion,
-  latestPackage,
+  latestVersion,
   env = process.env,
   runtime = "bun",
+  repoDir = env.OMP_PORTAL_REPO_DIR ?? process.cwd(),
 }: {
   currentAppVersion: string | null;
-  latestPackage: OmpWebPackageInfo | null;
+  latestVersion: string | null;
   env?: NodeJS.ProcessEnv;
   runtime?: "bun" | "node";
+  repoDir?: string;
 }): OmpWebInstallPlan {
-  const manager = selectManager(env, runtime);
-  const command = commandForManager(manager);
-  const alternate = commandForManager(manager === "bun" ? "npm" : "bun");
+  const manager = selectManager(env, runtime, repoDir);
+  const command = commandForManager(manager, repoDir);
+  const alternate = commandForManager(manager === "git" ? "bun" : manager === "bun" ? "npm" : "bun", repoDir);
   const updateAvailable = Boolean(
-    latestPackage
-    && isNewerVersion(latestPackage.version, currentAppVersion),
+    latestVersion
+    && isNewerVersion(latestVersion, currentAppVersion),
   );
-  const canInstall = updateAvailable && env.OMP_WEB_DISABLE_SELF_UPDATE !== "1";
 
   let reason: OmpWebInstallPlan["reason"];
   if (env.OMP_WEB_DISABLE_SELF_UPDATE === "1") reason = "disabled";
-  else if (!latestPackage) reason = "latest-package-unavailable";
+  else if (!latestVersion) reason = "update-source-unavailable";
   else if (!currentAppVersion) reason = "current-version-unknown";
+  else if (manager === "git" && !existsSync(join(repoDir, ".git"))) reason = "repository-unavailable";
+
+  const canInstall = updateAvailable
+    && env.OMP_WEB_DISABLE_SELF_UPDATE !== "1"
+    && reason === undefined;
 
   return {
     canInstall,
     manager,
     command: command.command,
     alternateCommand: alternate.command,
-    packageVersion: latestPackage?.version,
+    packageVersion: latestVersion ?? undefined,
     reason,
     restartRequired: true,
   };
@@ -230,29 +257,33 @@ export function buildInstallPlan({
 
 export async function getOmpWebUpdateStatus(options: UpdateStatusOptions = {}): Promise<OmpWebUpdateResponse> {
   const fetcher = options.fetcher ?? fetch;
+  const env = options.env ?? process.env;
+  const repoDir = options.repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd();
   const currentAppVersion = canonicalVersion(options.currentAppVersion ?? process.env.NEXT_PUBLIC_APP_VERSION) ?? "unknown";
 
-  const packagePayload = await fetchJson(OMP_WEB_NPM_LATEST_URL, fetcher) as NpmPackagePayload;
-  const latestPackage = publishedPackageFromPayload(packagePayload);
-  if (!latestPackage) throw new Error("The npm registry did not return a valid omp-web version");
-
-  let latestRelease = releaseFromPackage(latestPackage.version);
+  let latestRelease: OmpWebReleaseInfo;
+  let latestVersion: string | null = null;
   try {
-    const releasePayload = await fetchJson(OMP_WEB_GITHUB_RELEASE_API_URL, fetcher) as GitHubReleasePayload;
-    const candidate = releaseFromPayload(releasePayload);
-    if (compareVersions(candidate.version, latestPackage.version) === 0) latestRelease = candidate;
-  } catch {
-    // npm is the source of truth for installability; GitHub only enriches it with
-    // release notes and a release link.
+    const releasePayload = await fetchJson(OMP_PORTAL_GITHUB_RELEASE_API_URL, fetcher) as GitHubReleasePayload;
+    latestRelease = releaseFromPayload(releasePayload);
+    latestVersion = latestRelease.version;
+  } catch (error) {
+    // A repository without releases answers 404; that simply means there is
+    // nothing newer to install yet. Real outages should stay visible.
+    if (!(error instanceof UpdateSourceError && error.status === 404) || currentAppVersion === "unknown") {
+      throw error;
+    }
+    latestRelease = releaseFromPackage(currentAppVersion);
   }
 
   const install = buildInstallPlan({
     currentAppVersion,
-    latestPackage,
-    env: options.env,
+    latestVersion,
+    env,
     runtime: options.runtime,
+    repoDir,
   });
-  const updateAvailable = isNewerVersion(latestPackage.version, currentAppVersion);
+  const updateAvailable = isNewerVersion(latestVersion, currentAppVersion);
   const availability: OmpWebUpdateResponse["availability"] = !updateAvailable
     ? "up-to-date"
     : install.canInstall
@@ -262,7 +293,7 @@ export async function getOmpWebUpdateStatus(options: UpdateStatusOptions = {}): 
   return {
     currentAppVersion,
     latestRelease,
-    latestPackage,
+    latestPackage: latestVersion ? { version: latestVersion } as OmpWebPackageInfo : null,
     updateAvailable,
     availability,
     install,
@@ -270,11 +301,54 @@ export async function getOmpWebUpdateStatus(options: UpdateStatusOptions = {}): 
   };
 }
 
-export async function installOmpWebUpdate({ manager }: InstallOptions): Promise<OmpWebUpdateInstallResult> {
-  const command = commandForManager(manager);
+async function runUpdateCommand(
+  executable: string,
+  args: string[],
+  timeout: number,
+  cwd?: string,
+): Promise<string> {
+  const result = await execFileAsync(executable, args, {
+    timeout,
+    cwd,
+    maxBuffer: 4_000_000,
+    env: getSafeNpxEnv({
+      CI: "1",
+      NPM_CONFIG_UPDATE_NOTIFIER: "false",
+      npm_config_yes: "true",
+    }),
+  });
+  return `${result.stdout ?? ""}${result.stderr ?? ""}`;
+}
+
+function scheduleRestart(env: NodeJS.ProcessEnv): void {
+  const command = env.OMP_PORTAL_RESTART_COMMAND ?? (env.INVOCATION_ID ? "systemctl restart omp-web" : "");
+  if (!command || env.OMP_PORTAL_DISABLE_RESTART === "1") return;
+  const child = spawn("sh", ["-c", `sleep 2; ${command}`], {
+    detached: true,
+    stdio: "ignore",
+    env,
+  });
+  child.unref();
+}
+
+export async function installOmpWebUpdate({ manager, repoDir, env = process.env }: InstallOptions): Promise<OmpWebUpdateInstallResult> {
+  if (manager === "git") {
+    const dir = repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd();
+    if (!existsSync(join(dir, ".git"))) throw new Error(`${dir} is not a git checkout`);
+
+    const output: string[] = [];
+    output.push(await runUpdateCommand("git", ["-C", dir, "fetch", "--prune", "origin", "main"], GIT_TIMEOUT_MS));
+    output.push(await runUpdateCommand("git", ["-C", dir, "merge", "--ff-only", "origin/main"], GIT_TIMEOUT_MS));
+    output.push(await runUpdateCommand("bun", ["install", "--frozen-lockfile"], BUILD_TIMEOUT_MS, dir));
+    output.push(await runUpdateCommand("bun", ["run", "build"], BUILD_TIMEOUT_MS, dir));
+    scheduleRestart(env);
+    return { output: redactNpxOutput(output.join("\n")).trim().slice(-2000) };
+  }
+
+  const command = commandForManager(manager, repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd());
   const result = await execFileAsync(command.executable, command.args, {
-    timeout: UPDATE_TIMEOUT_MS,
-    maxBuffer: 1_000_000,
+    timeout: BUILD_TIMEOUT_MS,
+    maxBuffer: 4_000_000,
     env: getSafeNpxEnv({
       CI: "1",
       NPM_CONFIG_UPDATE_NOTIFIER: "false",

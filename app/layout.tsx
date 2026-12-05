@@ -4,9 +4,9 @@ import "katex/dist/katex.min.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "omp-web",
+  title: "omp-portal",
   description: "Web view for the omp (oh-my-pi) coding agent",
-  applicationName: "omp-web",
+  applicationName: "omp-portal",
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [
@@ -27,7 +27,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "omp-web",
+    title: "omp-portal",
   },
   formatDetection: {
     telephone: false,

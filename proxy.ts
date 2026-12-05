@@ -22,7 +22,7 @@ const AUTH_COOKIE_NAME = "omp_web_auth";
 
 const AUTHENTICATE_HEADERS = {
   "Cache-Control": "no-store",
-  "WWW-Authenticate": 'Basic realm="omp-web", charset="UTF-8"',
+  "WWW-Authenticate": 'Basic realm="omp-portal", charset="UTF-8"',
 };
 
 /** Read credentials from the Basic Auth header or, failing that, from the
@@ -63,8 +63,8 @@ export function proxy(request: NextRequest) {
   const decision = authorizeWebRequest(authorization);
 
   if (decision === "unavailable") {
-    const message = "Password access is enabled but the omp-web credential file could not be read."
-      + " Run `omp-web --reset-password` on the server to set a new password.";
+    const message = "Password access is enabled but the omp-portal credential file could not be read."
+      + " Run `omp-portal --reset-password` on the server to set a new password.";
     return isApiRequest
       ? NextResponse.json({ error: message }, { status: 503, headers: { "Cache-Control": "no-store" } })
       : new NextResponse(message, { status: 503, headers: { "Cache-Control": "no-store" } });
