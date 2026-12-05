@@ -18,9 +18,16 @@ export const OMP_PORTAL_GITHUB_RELEASE_API_URL = `https://api.github.com/repos/$
 const RELEASE_CACHE_SECONDS = 60;
 const REQUEST_TIMEOUT_MS = 12_000;
 const GIT_TIMEOUT_MS = 120_000;
-const BUILD_TIMEOUT_MS = 900_000;
+const BUILD_TIMEOUT_MS = 1_800_000;
 const TYPECHECK_TIMEOUT_MS = 300_000;
 const MAX_CHANGELOG_LENGTH = 40_000;
+/** Small hosts build reliably with one static worker and a bounded heap. */
+const DEFAULT_BUILD_WORKERS = 1;
+const DEFAULT_BUILD_HEAP_MB = 768;
+/** Below this MemAvailable the build is refused instead of risking an OOM. */
+const DEFAULT_MIN_FREE_MB = 600;
+const DEFAULT_BUILD_MEMORY_MB = 1400;
+const DEFAULT_BUILD_SWAP_MB = 2048;
 /**
  * Updates are compiled into a sibling distDir and swapped in only after the
  * build succeeds, so a 5-minute build never pulls the live `.next` apart
@@ -87,6 +94,65 @@ export function isOmpWebUpdateInstalling(): boolean {
 
 export function getOmpWebUpdateInstallStartedAt(): string | null {
   return globalThis.__ompUpdateInstall?.startedAt ?? null;
+}
+
+export interface UpdateMemorySnapshot {
+  availableBytes: number;
+  swapFreeBytes: number;
+}
+
+export function parseUpdateMemory(text: string): UpdateMemorySnapshot | null {
+  const available = /^MemAvailable:\s+(\d+)\s+kB/m.exec(text);
+  if (!available) return null;
+  const swap = /^SwapFree:\s+(\d+)\s+kB/m.exec(text);
+  return {
+    availableBytes: Number(available[1]) * 1024,
+    swapFreeBytes: swap ? Number(swap[1]) * 1024 : 0,
+  };
+}
+
+function readUpdateMemorySnapshot(): UpdateMemorySnapshot | null {
+  if (process.platform !== "linux") return null;
+  try {
+    return parseUpdateMemory(readFileSync("/proc/meminfo", "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+export function requiredBuildMemoryMb(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.OMP_UPDATE_MIN_FREE_MB;
+  if (raw !== undefined) {
+    const value = Number(raw);
+    if (Number.isFinite(value) && value >= 0) return value;
+  }
+  return DEFAULT_MIN_FREE_MB;
+}
+
+/** Refuse a build that would contend with the serving panel for the last bytes. */
+export class OmpUpdateInsufficientMemoryError extends Error {
+  readonly code = "omp-update-low-memory";
+
+  constructor(
+    readonly availableMb: number,
+    readonly requiredMb: number,
+  ) {
+    super(
+      `Not enough free memory to build the update: ${availableMb} MB available, ${requiredMb} MB required. ` +
+      "Restart omp-portal or free memory, then retry. Set OMP_UPDATE_MIN_FREE_MB=0 to override.",
+    );
+    this.name = "OmpUpdateInsufficientMemoryError";
+  }
+}
+
+export function assertUpdateMemoryAvailable(
+  snapshot: UpdateMemorySnapshot | null,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const requiredMb = requiredBuildMemoryMb(env);
+  if (requiredMb <= 0 || !snapshot) return;
+  const availableMb = Math.floor(snapshot.availableBytes / (1024 * 1024));
+  if (availableMb < requiredMb) throw new OmpUpdateInsufficientMemoryError(availableMb, requiredMb);
 }
 
 export interface OmpWebUpdateInstallResult {
@@ -360,6 +426,57 @@ async function runUpdateCommand(
   return `${result.stdout ?? ""}${result.stderr ?? ""}`;
 }
 
+function envInt(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+/** Builds in one worker with a bounded JS heap; both are operator-tunable. */
+export function stagedBuildEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const workers = envInt(env, "OMP_BUILD_WORKERS", DEFAULT_BUILD_WORKERS, 1, 8);
+  const heapMb = envInt(env, "OMP_BUILD_HEAP_MB", DEFAULT_BUILD_HEAP_MB, 256, 4096);
+  return {
+    OMP_WEB_DIST_DIR: STAGING_DIST_DIR,
+    OMP_SKIP_BUILD_TYPECHECK: "1",
+    OMP_BUILD_WORKERS: String(workers),
+    NODE_OPTIONS: env.NODE_OPTIONS ?? `--max-old-space-size=${heapMb}`,
+    BUN_JSC_forceRAMSize: env.BUN_JSC_forceRAMSize ?? String(heapMb * 1024 * 1024),
+  };
+}
+
+function canUseBuildScope(env: NodeJS.ProcessEnv): boolean {
+  return process.platform === "linux"
+    && Boolean(env.INVOCATION_ID)
+    && process.getuid?.() === 0
+    && existsSync("/run/systemd/system");
+}
+
+async function runStagedBuild(dir: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const buildEnv = stagedBuildEnvironment(env);
+  if (canUseBuildScope(env)) {
+    // A memory-capped transient scope makes the kernel kill the build, never
+    // the panel, when even one worker does not fit beside the running server.
+    const memoryMb = envInt(env, "OMP_UPDATE_BUILD_MEMORY_MB", DEFAULT_BUILD_MEMORY_MB, 512, 8192);
+    const swapMb = envInt(env, "OMP_UPDATE_BUILD_SWAP_MB", DEFAULT_BUILD_SWAP_MB, 0, 16384);
+    return runUpdateCommand("systemd-run", [
+      "--scope", "--collect", "--quiet",
+      "-p", `MemoryMax=${memoryMb}M`,
+      "-p", `MemorySwapMax=${swapMb}M`,
+      "bun", "run", "build",
+    ], BUILD_TIMEOUT_MS, dir, buildEnv);
+  }
+  return runUpdateCommand("bun", ["run", "build"], BUILD_TIMEOUT_MS, dir, buildEnv);
+}
+
 interface BuildFileSnapshot {
   path: string;
   contents: string | null;
@@ -431,6 +548,10 @@ async function performOmpWebUpdateInstall({ manager, repoDir, env = process.env 
     const dir = repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd();
     if (!existsSync(join(dir, ".git"))) throw new Error(`${dir} is not a git checkout`);
 
+    // Check before touching the checkout: an OOM during the build can kill the
+    // serving panel on a small host, so refuse early with an actionable error.
+    assertUpdateMemoryAvailable(readUpdateMemorySnapshot(), env);
+
     const output: string[] = [];
     output.push(await runUpdateCommand("git", ["-C", dir, "fetch", "--prune", "origin", "main"], GIT_TIMEOUT_MS));
     output.push(await runUpdateCommand("git", ["-C", dir, "merge", "--ff-only", "origin/main"], GIT_TIMEOUT_MS));
@@ -454,13 +575,7 @@ async function performOmpWebUpdateInstall({ manager, repoDir, env = process.env 
       // on a 2 GB host. Run the same check as its own process first, then tell
       // the build to skip the duplicate.
       output.push(await runUpdateCommand("bun", ["run", "typecheck"], TYPECHECK_TIMEOUT_MS, dir));
-      output.push(await runUpdateCommand("bun", ["run", "build"], BUILD_TIMEOUT_MS, dir, {
-        OMP_WEB_DIST_DIR: STAGING_DIST_DIR,
-        OMP_SKIP_BUILD_TYPECHECK: "1",
-        // Four static-generation workers can OOM the panel on a 2 GB host;
-        // operators can raise this from the service environment.
-        OMP_BUILD_WORKERS: process.env.OMP_BUILD_WORKERS ?? "2",
-      }));
+      output.push(await runStagedBuild(dir, env));
     } finally {
       restoreBuildConfig(buildConfig);
     }

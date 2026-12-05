@@ -5,6 +5,7 @@ import {
   installOmpWebUpdate,
   isOmpWebUpdateInstalling,
   OmpUpdateInProgressError,
+  OmpUpdateInsufficientMemoryError,
 } from "@/lib/omp-updates";
 import { redactNpxOutput } from "@/lib/npx";
 
@@ -69,6 +70,10 @@ export async function POST(req: Request) {
       : undefined;
     if (error instanceof OmpUpdateInProgressError || errorCode === "omp-update-in-progress") {
       return NextResponse.json(UPDATE_ALREADY_RUNNING, { status: 409 });
+    }
+    if (error instanceof OmpUpdateInsufficientMemoryError || errorCode === "omp-update-low-memory") {
+      const message = error instanceof Error ? error.message : "Not enough free memory to build the update";
+      return NextResponse.json({ error: message, code: "omp-update-low-memory" }, { status: 503 });
     }
     const detail = error as { stdout?: string; stderr?: string; message?: string };
     const output = redactNpxOutput(`${detail.stdout ?? ""}${detail.stderr ?? ""}`).trim();

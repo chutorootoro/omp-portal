@@ -295,6 +295,15 @@ restores `tsconfig.json` / `next-env.d.ts` because Next rewrites both for a
 custom distDir, then renames the staging tree over `.next` and schedules the
 restart. The `.next-update` and `.next-previous` directories are gitignored.
 
+Small hosts need more than a staging directory: the build refuses to start when
+`MemAvailable` is below `OMP_UPDATE_MIN_FREE_MB` (600), uses one worker
+(`OMP_BUILD_WORKERS`) and a 768 MB JS heap (`OMP_BUILD_HEAP_MB`), and on a root
+systemd host runs in a transient scope capped by `OMP_UPDATE_BUILD_MEMORY_MB`
+(1400) and `OMP_UPDATE_BUILD_SWAP_MB` (2048). An out-of-memory build then dies
+inside its own cgroup instead of taking the panel with it. The low-memory
+preflight returns `503` with `code: "omp-update-low-memory"` so the dialog can
+tell the operator to free memory or restart the panel.
+
 ### Password access is verified in the proxy, stored hashed, and shared with `bin/`
 `bin/web-auth-store.js` is the single source of truth for the password lock, and
 it is CommonJS in `bin/` on purpose: the launcher needs it before Bun is even

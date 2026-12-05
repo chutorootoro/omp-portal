@@ -44,11 +44,14 @@ dependencies, builds into `.next-update`, swaps that build over `.next`, and
 restarts the service. Building beside the live distDir keeps the panel serving
 the old build for the whole compile, and the server accepts only one install at
 a time (a second request gets `409`, and `GET /api/updates` reports
-`installing` so a reloaded tab cannot start another build). The update build
-defaults `OMP_BUILD_WORKERS=2` because Next's four static workers can OOM-kill
-the panel on a 2 GB host; raise or lower it from the service environment. Set
-`OMP_PORTAL_REPO_DIR` if the server's working directory is not the checkout, and
-`OMP_PORTAL_RESTART_COMMAND` to override `systemctl restart omp-web`.
+`installing` so a reloaded tab cannot start another build). On a small host the
+build refuses to start when `MemAvailable` is below `OMP_UPDATE_MIN_FREE_MB`
+(600), runs one static worker (`OMP_BUILD_WORKERS`) with a 768 MB heap
+(`OMP_BUILD_HEAP_MB`), and — on a root systemd host — runs in a transient scope
+capped by `OMP_UPDATE_BUILD_MEMORY_MB` (1400) and `OMP_UPDATE_BUILD_SWAP_MB`
+(2048), so an out-of-memory build is killed without taking the panel with it.
+Set `OMP_PORTAL_REPO_DIR` if the server's working directory is not the checkout,
+and `OMP_PORTAL_RESTART_COMMAND` to override `systemctl restart omp-web`.
 
 **Optional global install** (once the package is published):
 
