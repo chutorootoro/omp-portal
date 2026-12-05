@@ -48,6 +48,12 @@ a **draft** carrying the failure instead. Take the draft, make omp-portal compat
 on that branch, then mark it ready. A release tagged upstream but not yet on npm
 is likewise not a failure — the hourly schedule retries it.
 
+The repository must allow Actions to open pull requests: **Settings → Actions →
+General → Workflow permissions → Allow GitHub Actions to create and approve pull
+requests**. With it off, the run still pushes `automation/omp-<version>` but
+fails at the *Open or update the dependency PR* step with
+`GitHub Actions is not permitted to create or approve pull requests`.
+
 ## 1. Preflight
 
 ```bash
