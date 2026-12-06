@@ -268,7 +268,7 @@ export const enLocale: LocalePlugin = {
     "chat.steer": "Steer",
     "chat.followUp": "Follow-up",
     "chat.send": "Send",
-    "chat.attachImage": "Attach image",
+    "chat.attachFile": "Attach file",
     "chat.filterModels": "Filter models…",
     "chat.noMatchingModels": "No matching models",
     "chat.modelRoles": "Roles",

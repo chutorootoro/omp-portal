@@ -61,6 +61,22 @@ test("keeps the model selector visible when a model error leaves no options", ()
   assert.match(html, /title="No available models"/);
 });
 
+test("the composer file picker offers safe document types only", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ChatInput, { onSend() {}, onAbort() {}, isStreaming: false }),
+    ),
+  );
+
+  assert.match(html, /accept="[^"]*\.pdf/);
+  assert.match(html, /accept="[^"]*\.docx/);
+  assert.doesNotMatch(html, /accept="[^"]*\.exe/);
+  assert.doesNotMatch(html, /accept="[^"]*\.sh/);
+  assert.match(html, /title="Attach file"/);
+});
+
 test("shows and locks the optimistic model while a switch is pending", () => {
   const html = renderToStaticMarkup(
     React.createElement(
@@ -167,12 +183,14 @@ test("keeps a failed first submission recoverable across a composer remount", ()
   assert.deepEqual(restored, {
     value: "failed submission",
     images: [image],
+    files: [],
   });
   assert.deepEqual(
     mergeRestoredSubmissionDraft("failed submission", [image], "new draft", []),
     {
       value: "failed submission\n\nnew draft",
       images: [image],
+      files: [],
     },
   );
 });
@@ -194,11 +212,13 @@ test("moves a provisional new-session draft to the real session key", () => {
   assert.deepEqual(rekeyDraft(provisionalKey, sessionKey), {
     value: "queued while preflight ran",
     images: [],
+    files: [],
   });
   assert.equal(getDraft(provisionalKey), null);
   assert.deepEqual(getDraft(sessionKey), {
     value: "queued while preflight ran",
     images: [],
+    files: [],
   });
 
   clearDraft(sessionKey);
@@ -213,12 +233,13 @@ test("rekey keeps a synchronously restored draft when React state is still empty
 
   assert.deepEqual(
     rekeyDraft(provisionalKey, sessionKey, { value: "", images: [] }),
-    { value: "restored before state flush", images: [] },
+    { value: "restored before state flush", images: [], files: [] },
   );
   assert.equal(getDraft(provisionalKey), null);
   assert.deepEqual(getDraft(sessionKey), {
     value: "restored before state flush",
     images: [],
+    files: [],
   });
 
   clearDraft(sessionKey);
