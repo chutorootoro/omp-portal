@@ -643,7 +643,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
         const liveState = agentState.state;
         if (followRuntimeState(liveState, sid, requestedRuntimeId)) return null;
-        if (!agentState.running && liveState?.sessionId) runtimeIdRef.current = null;
+        if (!agentState.running) {
+          if (liveState?.sessionId) runtimeIdRef.current = null;
+          else if (requestedRuntimeId) followSessionIdentity(sid, null);
+        }
         if (liveState) {
           if (liveState.contextUsage !== undefined) setContextUsage(liveState.contextUsage ?? null);
           if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
@@ -916,8 +919,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (!mountedRef.current || sessionIdRef.current !== sid) throw new Error("Session is no longer active");
         const stale = followRuntimeState(state.state, sid, requestedRuntimeId);
         if (!stale && !state.running) {
-          if (!state.state?.sessionId) throw new Error("Runtime identity expired; reopen the intended session");
-          runtimeIdRef.current = null;
+          if (state.state?.sessionId) {
+            runtimeIdRef.current = null;
+          } else {
+            // The server no longer knows this handle (restart or replacement).
+            // Reopen the transcript through its canonical id instead of
+            // dead-ending the prompt.
+            followSessionIdentity(sid, null);
+          }
         }
         sid = sessionIdRef.current ?? sid;
       }
@@ -950,7 +959,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (eventConnectionAttemptRef.current?.source === result.source) eventConnectionAttemptRef.current = null;
     result.source.close();
     throw new EventStreamConnectionError(result.status);
-  }, [connectEvents, followRuntimeState]);
+  }, [connectEvents, followSessionIdentity, followRuntimeState]);
 
   const respondToExtensionUi = useCallback(async (
     request: ExtensionUiDialogRequest,

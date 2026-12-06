@@ -180,6 +180,33 @@ for (const initialId of ["a", "b"]) {
   });
 }
 
+test("an unknown runtime handle after a server restart reopens the canonical transcript", async () => {
+  const h = harness({ sessionId: "b" });
+  const old = await openRuntime(h, "b");
+  h.replies.push(response({ running: false }));
+  let promptStarted = false;
+  const sending = track(h.ensureEventsConnected("b").then(() => { promptStarted = true; }));
+  await tick();
+  assert.equal(old.readyState, 2, "an unknown runtime must retire its stale source");
+  assert.equal(h.bindings.runtimeIdRef.current, null);
+  assert.equal(h.sources.at(-1).url, "/api/agent/b/events");
+  const replacement = h.sources.at(-1);
+  replacement.open();
+  await tick();
+  assert.equal(promptStarted, false, "transport OPEN still cannot bypass the connected handshake");
+  replacement.frame({ type: "connected", sessionId: "b", runtimeId: "runtime:r2" });
+  await tick();
+  assert.equal(sending.status, "fulfilled");
+  assert.equal(promptStarted, true);
+  assert.equal(h.bindings.runtimeIdRef.current, "runtime:r2");
+  assert.equal(h.bindings.eventSourceRef.current, replacement);
+  assert.deepEqual(h.effects.filter(([kind]) => kind === "clear" || kind === "identity"), [
+    ["clear", undefined, "runtime:r1"],
+    ["identity", "b", null],
+    ["identity", "b", "runtime:r2"],
+  ]);
+});
+
 for (const initialId of ["a", "b"]) {
   test(`expiry ${initialId}→b settles an old pending handshake immediately`, async () => {
     const h = harness({ sessionId: initialId });

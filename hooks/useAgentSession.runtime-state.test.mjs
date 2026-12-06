@@ -173,6 +173,26 @@ for (const name of ["reconcileAgentState", "refreshContextUsage", "handleAgentEv
   });
 }
 
+test("mount history loading drops an unknown runtime handle and keeps the canonical transcript", async () => {
+  const h = harness();
+  h.bindings.fetch = async (url) => {
+    if (url.startsWith("/api/sessions/")) return response({
+      sessionId: "b", runtimeId: "runtime:r1", leafId: null,
+      context: { messages: [], entryIds: [], thinkingLevel: "off" },
+    });
+    assert.equal(url, "/api/agent/runtime%3Ar1");
+    return response({ running: false });
+  };
+  const result = await callback("loadSession", h.bindings)("b", false, true);
+  assert.equal(result.running, false);
+  assert.equal(h.bindings.runtimeIdRef.current, null);
+  assert.equal(h.continuation.current, null);
+  assert.deepEqual(h.effects.filter(([kind]) => kind === "clear" || kind === "identity"), [
+    ["clear", "runtime:r1"],
+    ["identity", "b", null],
+  ]);
+});
+
 test("a superseded preflight keeps the new runtime for the event handshake", async () => {
   const h = harness();
   const pending = deferred();

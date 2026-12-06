@@ -137,8 +137,13 @@ export function restoreSessionContinuation(
   storage: StorageLike | null = getTabStorage(),
 ): SessionInfo | undefined {
   const runtimeId = getSessionContinuation(sessionId, storage);
-  const canonicalId = runtimeId ? sessionIdsByRuntimeId[runtimeId] ?? sessionId : sessionId;
+  // The live list is the only proof that a handle still addresses a wrapper.
+  // After a server restart the tab keeps an unresolvable handle; reopening it
+  // would dead-end every send, so fall back to the canonical transcript.
+  const resolvedRuntimeId = runtimeId && sessionIdsByRuntimeId[runtimeId] ? runtimeId : undefined;
+  if (runtimeId && !resolvedRuntimeId) clearSessionContinuation(storage, runtimeId);
+  const canonicalId = resolvedRuntimeId ? sessionIdsByRuntimeId[resolvedRuntimeId] : sessionId;
   const session = sessions.find((entry) => entry.id === canonicalId)
     ?? sessions.find((entry) => entry.id === sessionId);
-  return session ? { ...session, id: canonicalId, runtimeId } : undefined;
+  return session ? { ...session, id: canonicalId, runtimeId: resolvedRuntimeId } : undefined;
 }
