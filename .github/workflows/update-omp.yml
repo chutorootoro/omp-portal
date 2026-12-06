@@ -122,15 +122,16 @@ jobs:
           node <<'NODE'
           const fs = require('node:fs');
           const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          const names = [
-            '@oh-my-pi/pi-agent-core',
-            '@oh-my-pi/pi-ai',
-            '@oh-my-pi/pi-coding-agent',
-            '@oh-my-pi/pi-tui',
-            '@oh-my-pi/pi-utils',
-          ];
+          // Every @oh-my-pi/* package the app ships must move together: leaving
+          // one behind resolves a second nested copy, and their nominal enums
+          // (e.g. pi-catalog's Effort) stop being assignable across the copies.
+          const names = Object.keys(packageJson.dependencies ?? {}).filter((name) =>
+            name.startsWith('@oh-my-pi/')
+          );
+          if (!names.includes('@oh-my-pi/pi-coding-agent')) {
+            throw new Error('Missing @oh-my-pi/pi-coding-agent dependency');
+          }
           for (const name of names) {
-            if (!packageJson.dependencies?.[name]) throw new Error(`Missing dependency ${name}`);
             packageJson.dependencies[name] = `~${process.env.OMP_VERSION}`;
           }
           fs.writeFileSync('package.json', `${JSON.stringify(packageJson, null, 2)}\n`);
@@ -251,13 +252,10 @@ jobs:
             throw new Error(`Unexpected omp-portal version: ${packageVersion}`);
           }
 
-          const names = [
-            '@oh-my-pi/pi-agent-core',
-            '@oh-my-pi/pi-ai',
-            '@oh-my-pi/pi-coding-agent',
-            '@oh-my-pi/pi-tui',
-            '@oh-my-pi/pi-utils',
-          ];
+          const names = Object.keys(packageJson.dependencies ?? {}).filter((name) =>
+            name.startsWith('@oh-my-pi/')
+          );
+          if (names.length === 0) throw new Error('No @oh-my-pi/* dependencies to release');
           const versions = names.map((name) => {
             const range = packageJson.dependencies?.[name];
             const match = /^~(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(range || '');
