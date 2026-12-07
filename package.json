@@ -1,6 +1,6 @@
 {
   "name": "@chutorootoro/omp-portal",
-  "version": "0.9.8",
+  "version": "0.9.10",
   "description": "Web view for the omp (oh-my-pi) coding agent CLI",
   "homepage": "https://github.com/chutorootoro/omp-portal#readme",
   "repository": {
@@ -44,7 +44,7 @@
     "typecheck": "bun scripts/check.mjs typecheck",
     "test": "bun test",
     "release": "npm version patch --no-git-tag-version && npm run build && npm publish --access public",
-    "desktop:build": "bun scripts/stage-desktop.mjs && bun scripts/build-desktop.mjs",
+    "desktop:build": "bun scripts/sync-version.mjs && bun scripts/stage-desktop.mjs && bun scripts/build-desktop.mjs",
     "desktop:dev": "tauri dev",
     "desktop:fetch-bun": "bun scripts/fetch-bun.mjs",
     "desktop:signer": "tauri signer",
@@ -60,7 +60,6 @@
     "@oh-my-pi/pi-utils": "~19.4.8",
     "js-yaml": "^5.5.0",
     "next": "16.2.12",
-    "proper-lockfile": "4.1.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "remark-frontmatter": "^5.0.0",
@@ -85,6 +84,7 @@
     "mammoth": "^1.13.0",
     "mermaid": "^11.17.2",
     "postcss": "^8.5.31",
+    "proper-lockfile": "4.1.2",
     "react-markdown": "^10.1.0",
     "react-syntax-highlighter": "^16.1.2",
     "rehype-katex": "^7.0.1",

@@ -85,7 +85,7 @@ npm version patch --no-git-tag-version && npm run build && npm publish --access 
 
 Notes:
 
-- This bumps `package.json` and `package-lock.json`.
+- This bumps `package.json`. The repository is Bun-only and has no npm lockfile.
 - It intentionally runs a production build. Do not run `next build` during normal development; release work is the exception.
 - If `npm view @chutorootoro/omp-portal version` briefly shows the previous version, check the exact version instead:
 
@@ -99,8 +99,8 @@ npm view @chutorootoro/omp-portal versions --json --registry https://registry.np
 Replace `<version>` with the new package version, for example `0.7.5`.
 
 ```bash
-git diff -- package.json package-lock.json
-git add package.json package-lock.json
+git diff -- package.json
+git add package.json
 git commit -m "Release v<version>"
 ```
 
