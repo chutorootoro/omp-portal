@@ -1,9 +1,14 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
+  clearWebAuthFailures,
+  getWebAuthThrottleStatus,
+  recordWebAuthFailure,
   resolveWebAuthPolicy,
   verifyWebPassword,
   type WebAuthStoreOptions,
 } from "../bin/web-auth-store.js";
+
+export { getWebAuthThrottleStatus } from "../bin/web-auth-store.js";
 
 export const OMP_WEB_AUTH_USERNAME = "omp";
 
@@ -13,8 +18,11 @@ export const OMP_WEB_AUTH_USERNAME = "omp";
  * `unavailable` is not a failed login: it means the lock is on but its
  * credential cannot be read, so the request is refused rather than waved
  * through. See `resolveWebAuthPolicy` in `bin/web-auth-store.js`.
+ *
+ * `throttled` means too many distinct failed passwords were tried recently;
+ * even a correct credential is refused until the lockout expires.
  */
-export type WebAuthDecision = "allow" | "unauthorized" | "unavailable";
+export type WebAuthDecision = "allow" | "unauthorized" | "unavailable" | "throttled";
 
 function hashSecret(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
@@ -88,5 +96,13 @@ export function authorizeWebRequest(
   if (!credentials || !secretsEqual(credentials.username, OMP_WEB_AUTH_USERNAME)) {
     return "unauthorized";
   }
-  return verifyWebPassword(credentials.password, { ...options, policy }) ? "allow" : "unauthorized";
+  // Check the throttle before spending scrypt. A parsed credential is required
+  // first so unauthenticated page loads and missing headers never count.
+  if (getWebAuthThrottleStatus(options.now).locked) return "throttled";
+  if (verifyWebPassword(credentials.password, { ...options, policy })) {
+    clearWebAuthFailures();
+    return "allow";
+  }
+  recordWebAuthFailure(credentials.password, options.now);
+  return "unauthorized";
 }

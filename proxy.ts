@@ -3,7 +3,7 @@ import {
   isApiRequestAllowed,
   isApiRequestHostAllowed,
 } from "@/lib/request-security";
-import { authorizeWebRequest } from "@/lib/web-auth";
+import { authorizeWebRequest, getWebAuthThrottleStatus } from "@/lib/web-auth";
 
 /**
  * The password-recovery surface, and the only thing that answers without
@@ -68,6 +68,15 @@ export function proxy(request: NextRequest) {
     return isApiRequest
       ? NextResponse.json({ error: message }, { status: 503, headers: { "Cache-Control": "no-store" } })
       : new NextResponse(message, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (decision === "throttled") {
+    const retryAfterSeconds = Math.max(1, Math.ceil(getWebAuthThrottleStatus().retryAfterMs / 1000));
+    const message = `Too many failed sign-in attempts. Try again in ${retryAfterSeconds} seconds.`;
+    const headers = { "Cache-Control": "no-store", "Retry-After": String(retryAfterSeconds) };
+    return isApiRequest
+      ? NextResponse.json({ error: message, retryAfterSeconds }, { status: 429, headers })
+      : new NextResponse(message, { status: 429, headers });
   }
 
   if (decision === "unauthorized") {

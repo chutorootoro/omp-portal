@@ -63,6 +63,12 @@ request and scrypt is deliberately slow, successful verifications are cached in
 memory for five minutes, keyed by the digest that accepted them — changing or
 clearing the password invalidates the cache immediately.
 
+Failed sign-ins are throttled process-wide: five distinct wrong passwords within
+a minute lock password access for one minute. During the lockout every attempt
+gets `429` with `Retry-After`, including a correct password, and a successful
+sign-in clears the failure count. Repeating the same stale cookie counts once, so
+an old browser tab cannot lock the operator out by polling.
+
 If the credential file exists but cannot be parsed while the lock is on, omp-portal
 answers `503` to everything rather than assuming it should unlock. Use
 `--reset-password` to get out of that state.

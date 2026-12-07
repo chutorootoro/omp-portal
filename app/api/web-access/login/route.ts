@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { authorizeWebRequest, OMP_WEB_AUTH_USERNAME } from "@/lib/web-auth";
+import { authorizeWebRequest, getWebAuthThrottleStatus, OMP_WEB_AUTH_USERNAME } from "@/lib/web-auth";
 
 const AUTH_COOKIE_NAME = "omp_web_auth";
 
@@ -21,6 +21,14 @@ export async function POST(request: NextRequest) {
   // are honoured identically.
   const basicAuth = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
   const decision = authorizeWebRequest(basicAuth);
+
+  if (decision === "throttled") {
+    const retryAfterSeconds = Math.max(1, Math.ceil(getWebAuthThrottleStatus().retryAfterMs / 1000));
+    return NextResponse.json(
+      { error: "Too many failed sign-in attempts", retryAfterSeconds },
+      { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": String(retryAfterSeconds) } },
+    );
+  }
 
   if (decision !== "allow") {
     return NextResponse.json(

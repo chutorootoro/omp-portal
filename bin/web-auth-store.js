@@ -54,6 +54,19 @@ const MAX_SCRYPT_KEY_LENGTH = 128;
 const RECOVERY_CODE_TTL_MS = 10 * 60 * 1000;
 const RECOVERY_MAX_ATTEMPTS = 5;
 const RECOVERY_REISSUE_INTERVAL_MS = 30 * 1000;
+
+/**
+ * Ordinary password attempts are throttled process-wide.
+ *
+ * Recovery codes have their own per-code counter, but Basic/password sign-in
+ * has no natural attempt limit: without this, an attacker can spend the scrypt
+ * cost indefinitely. `authorizeWebRequest` records a failure only for a
+ * credential that was actually tried, and an identical repeated credential
+ * (a stale cookie in an open tab) counts once.
+ */
+const THROTTLE_MAX_FAILURES = 5;
+const THROTTLE_WINDOW_MS = 60 * 1000;
+const THROTTLE_LOCKOUT_MS = 60 * 1000;
 /** Crockford base32 minus the ambiguous letters, so a code can be read off a console. */
 const RECOVERY_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const RECOVERY_GROUPS = 3;
@@ -339,6 +352,60 @@ function clearVerificationCache() {
   verificationCache.clear();
 }
 
+/**
+ * Failed-attempt state for ordinary password sign-in.
+ *
+ * Kept on `globalThis` because Next.js may evaluate this module more than once
+ * (HMR, separate proxy and route bundles) and because a fresh module copy must
+ * not silently reset an attacker's failure budget.
+ */
+function getThrottleState() {
+  if (!globalThis.__ompWebAuthThrottle) {
+    globalThis.__ompWebAuthThrottle = { failures: [], lastCandidate: null, lockedUntil: 0 };
+  }
+  return globalThis.__ompWebAuthThrottle;
+}
+
+/** Current lockout, pruning expired entries. `now` exists only so tests stay deterministic. */
+function getWebAuthThrottleStatus(now = Date.now()) {
+  const state = getThrottleState();
+  if (state.lockedUntil > now) {
+    return { locked: true, retryAfterMs: state.lockedUntil - now };
+  }
+  if (state.lockedUntil) {
+    state.lockedUntil = 0;
+    state.failures = [];
+    state.lastCandidate = null;
+  }
+  state.failures = state.failures.filter((at) => now - at < THROTTLE_WINDOW_MS);
+  if (state.failures.length === 0) state.lastCandidate = null;
+  return { locked: false, retryAfterMs: 0 };
+}
+
+/**
+ * Count one failed password attempt.
+ *
+ * Repeating the exact same credential is ignored: an old cookie in a browser tab
+ * polls continuously, and letting each poll burn an attempt would lock out the
+ * legitimate operator. Trying a different password still counts.
+ */
+function recordWebAuthFailure(password, now = Date.now()) {
+  const state = getThrottleState();
+  const candidate = createHash("sha256").update(password, "utf8").digest("base64");
+  if (candidate === state.lastCandidate) return;
+  state.lastCandidate = candidate;
+  state.failures = state.failures.filter((at) => now - at < THROTTLE_WINDOW_MS);
+  state.failures.push(now);
+  if (state.failures.length >= THROTTLE_MAX_FAILURES) {
+    state.lockedUntil = now + THROTTLE_LOCKOUT_MS;
+  }
+}
+
+/** Forget failed attempts. Called after a successful sign-in and by tests. */
+function clearWebAuthFailures() {
+  delete globalThis.__ompWebAuthThrottle;
+}
+
 function constantTimeStringEqual(actual, expected) {
   // Hashing first keeps the comparison constant-time regardless of length.
   const actualHash = createHash("sha256").update(actual, "utf8").digest();
@@ -529,16 +596,22 @@ module.exports = {
   MIN_PASSWORD_LENGTH,
   RECOVERY_CODE_TTL_MS,
   RECOVERY_MAX_ATTEMPTS,
+  THROTTLE_LOCKOUT_MS,
+  THROTTLE_MAX_FAILURES,
+  THROTTLE_WINDOW_MS,
   WEB_AUTH_FILENAME,
   WEB_AUTH_USERNAME,
   clearVerificationCache,
+  clearWebAuthFailures,
   clearWebPassword,
   consumeRecoveryCode,
   createDigest,
   getWebAuthStatus,
+  getWebAuthThrottleStatus,
   issueRecoveryCode,
   normalizeRecoveryCode,
   readWebAuthState,
+  recordWebAuthFailure,
   resolveAgentDir,
   resolveWebAuthFile,
   resolveWebAuthPolicy,
