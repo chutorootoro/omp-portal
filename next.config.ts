@@ -69,6 +69,16 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
+        // The panel can drive an agent with the server's privileges, so never
+        // let another origin frame it. `frame-ancestors` covers modern browsers;
+        // X-Frame-Options remains the compatibility fallback.
+        source: "/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+        ],
+      },
+      {
         source: "/",
         headers: [
           { key: "Cache-Control", value: "private, no-cache, max-age=0, must-revalidate" },

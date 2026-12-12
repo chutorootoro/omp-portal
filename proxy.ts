@@ -3,7 +3,7 @@ import {
   isApiRequestAllowed,
   isApiRequestHostAllowed,
 } from "@/lib/request-security";
-import { authorizeWebRequest, getWebAuthThrottleStatus } from "@/lib/web-auth";
+import { authorizeWebRequest, getWebAuthClientKey, getWebAuthThrottleStatus } from "@/lib/web-auth";
 
 /**
  * The password-recovery surface, and the only thing that answers without
@@ -60,7 +60,8 @@ export function proxy(request: NextRequest) {
   }
 
   const authorization = getAuthorization(request);
-  const decision = authorizeWebRequest(authorization);
+  const clientKey = getWebAuthClientKey(request);
+  const decision = authorizeWebRequest(authorization, { clientKey });
 
   if (decision === "unavailable") {
     const message = "Password access is enabled but the omp-portal credential file could not be read."
@@ -71,7 +72,10 @@ export function proxy(request: NextRequest) {
   }
 
   if (decision === "throttled") {
-    const retryAfterSeconds = Math.max(1, Math.ceil(getWebAuthThrottleStatus().retryAfterMs / 1000));
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(getWebAuthThrottleStatus(undefined, clientKey).retryAfterMs / 1000),
+    );
     const message = `Too many failed sign-in attempts. Try again in ${retryAfterSeconds} seconds.`;
     const headers = { "Cache-Control": "no-store", "Retry-After": String(retryAfterSeconds) };
     return isApiRequest

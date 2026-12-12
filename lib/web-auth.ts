@@ -65,6 +65,24 @@ export function parseBasicCredentials(
   };
 }
 
+/**
+ * Throttle bucket for one request.
+ *
+ * `x-forwarded-for` is populated by the Next.js server from the socket address
+ * when the client does not send one; a client that sends its own value can move
+ * its own bucket, but cannot spend another client's budget. Hashing keeps the
+ * key fixed-size and free of attacker-controlled characters. Requests with no
+ * address information share the `local` bucket, which is the single-user
+ * loopback case this panel normally runs in.
+ */
+export function getWebAuthClientKey(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",", 1)[0]?.trim();
+  const identity = forwarded || request.headers.get("x-real-ip")?.trim() || "";
+  return identity
+    ? createHash("sha256").update(identity, "utf8").digest("base64url").slice(0, 24)
+    : "local";
+}
+
 export function isValidBasicAuthorization(
   authorization: string | null,
   password = process.env.OMP_WEB_PASSWORD,
@@ -96,13 +114,15 @@ export function authorizeWebRequest(
   if (!credentials || !secretsEqual(credentials.username, OMP_WEB_AUTH_USERNAME)) {
     return "unauthorized";
   }
-  // Check the throttle before spending scrypt. A parsed credential is required
-  // first so unauthenticated page loads and missing headers never count.
-  if (getWebAuthThrottleStatus(options.now).locked) return "throttled";
+  // Check this client's throttle before spending scrypt. A parsed credential is
+  // required first so unauthenticated page loads and missing headers never count.
+  // State is per client, so one source's failures cannot lock out every user.
+  const clientKey = options.clientKey ?? "";
+  if (getWebAuthThrottleStatus(options.now, clientKey).locked) return "throttled";
   if (verifyWebPassword(credentials.password, { ...options, policy })) {
-    clearWebAuthFailures();
+    clearWebAuthFailures(clientKey);
     return "allow";
   }
-  recordWebAuthFailure(credentials.password, options.now);
+  recordWebAuthFailure(credentials.password, options.now, clientKey);
   return "unauthorized";
 }

@@ -6,12 +6,12 @@
 // already running via beforeDevCommand and the webview loads devUrl.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,16 +21,78 @@ const WINDOW_LABEL: &str = "main";
 const HOST: &str = "127.0.0.1";
 const NEXT_ENTRY: &str = "node_modules/next/dist/bin/next";
 
-/// Appends a line to the desktop log in the temp dir and mirrors it to
-/// stderr. GUI-launched apps have no terminal, so stderr alone is
-/// unreachable; the file makes the sidecar observable.
-fn desktop_log(line: &str) {
-    if let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(std::env::temp_dir().join("omp-desktop.log"))
+/// Where diagnostics are written. The per-user log directory keeps recovery
+/// codes the server prints for its operator out of a world-readable temp path.
+static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Picks the log file and makes its directory private. Must run before any
+/// thread starts logging.
+fn init_desktop_log(app: &tauri::App) {
+    let path = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .map(|dir| dir.join("omp-desktop.log"))
+        .or_else(|| {
+            app.path()
+                .home_dir()
+                .ok()
+                .map(|home| home.join(".omp").join("logs").join("omp-desktop.log"))
+        });
+    // No shared-temp fallback: a log with recovery codes must not land somewhere
+    // another local user can read. Without a user-private location stderr is all
+    // that remains.
+    if let Some(path) = path {
+        let _ = LOG_PATH.set(path);
+    }
+}
+
+/// Opens the log without following a planted symlink and with owner-only
+/// permissions. `create(true)` keeps the existing append-only behaviour.
+fn open_desktop_log(path: &Path) -> std::io::Result<File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
+        if metadata.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to follow a symlinked desktop log",
+            ));
+        }
+    }
+
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
     {
-        let _ = writeln!(file, "{line}");
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // `open` honours the umask; force the final mode even for a pre-existing file.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// Appends a line to the desktop log and mirrors it to stderr. GUI-launched
+/// apps have no terminal, so stderr alone is unreachable; the file makes the
+/// sidecar observable.
+fn desktop_log(line: &str) {
+    if let Some(path) = LOG_PATH.get() {
+        if let Ok(mut file) = open_desktop_log(path) {
+            let _ = writeln!(file, "{line}");
+        }
     }
     eprintln!("{line}");
 }
@@ -89,6 +151,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            init_desktop_log(app);
             // Track the webview URL — ground truth for "stuck on the
             // placeholder" vs "server page loaded" vs "load failed".
             if let Some(window) = app.get_webview_window(WINDOW_LABEL) {

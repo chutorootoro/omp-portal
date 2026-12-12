@@ -358,17 +358,50 @@ function clearVerificationCache() {
  * Kept on `globalThis` because Next.js may evaluate this module more than once
  * (HMR, separate proxy and route bundles) and because a fresh module copy must
  * not silently reset an attacker's failure budget.
+ *
+ * State is keyed by client so one source's wrong passwords cannot lock every
+ * other user out of a shared server. The empty key is the legacy process-wide
+ * bucket used by callers that do not identify a client (and by tests).
  */
-function getThrottleState() {
-  if (!globalThis.__ompWebAuthThrottle) {
-    globalThis.__ompWebAuthThrottle = { failures: [], lastCandidate: null, lockedUntil: 0 };
+const THROTTLE_MAX_CLIENTS = 512;
+const DEFAULT_THROTTLE_CLIENT = "";
+
+function getThrottleRoot() {
+  let root = globalThis.__ompWebAuthThrottle;
+  // Discard the pre-per-client shape after a hot reload instead of throwing.
+  if (!root || !(root.clients instanceof Map)) {
+    root = { clients: new Map() };
+    globalThis.__ompWebAuthThrottle = root;
   }
-  return globalThis.__ompWebAuthThrottle;
+  return root;
+}
+
+function getThrottleState(clientKey = DEFAULT_THROTTLE_CLIENT) {
+  const root = getThrottleRoot();
+  let state = root.clients.get(clientKey);
+  if (state) return state;
+
+  if (root.clients.size >= THROTTLE_MAX_CLIENTS) {
+    const now = Date.now();
+    for (const [key, value] of root.clients) {
+      if ((!value.lockedUntil || value.lockedUntil <= now)
+        && !value.failures.some((at) => now - at < THROTTLE_WINDOW_MS)) {
+        root.clients.delete(key);
+      }
+    }
+    while (root.clients.size >= THROTTLE_MAX_CLIENTS) {
+      root.clients.delete(root.clients.keys().next().value);
+    }
+  }
+
+  state = { failures: [], lastCandidate: null, lockedUntil: 0 };
+  root.clients.set(clientKey, state);
+  return state;
 }
 
 /** Current lockout, pruning expired entries. `now` exists only so tests stay deterministic. */
-function getWebAuthThrottleStatus(now = Date.now()) {
-  const state = getThrottleState();
+function getWebAuthThrottleStatus(now = Date.now(), clientKey = DEFAULT_THROTTLE_CLIENT) {
+  const state = getThrottleState(clientKey);
   if (state.lockedUntil > now) {
     return { locked: true, retryAfterMs: state.lockedUntil - now };
   }
@@ -389,8 +422,8 @@ function getWebAuthThrottleStatus(now = Date.now()) {
  * polls continuously, and letting each poll burn an attempt would lock out the
  * legitimate operator. Trying a different password still counts.
  */
-function recordWebAuthFailure(password, now = Date.now()) {
-  const state = getThrottleState();
+function recordWebAuthFailure(password, now = Date.now(), clientKey = DEFAULT_THROTTLE_CLIENT) {
+  const state = getThrottleState(clientKey);
   const candidate = createHash("sha256").update(password, "utf8").digest("base64");
   if (candidate === state.lastCandidate) return;
   state.lastCandidate = candidate;
@@ -401,9 +434,16 @@ function recordWebAuthFailure(password, now = Date.now()) {
   }
 }
 
-/** Forget failed attempts. Called after a successful sign-in and by tests. */
-function clearWebAuthFailures() {
-  delete globalThis.__ompWebAuthThrottle;
+/**
+ * Forget failed attempts for one client, or every client when no key is given.
+ * Called after a successful sign-in and by tests.
+ */
+function clearWebAuthFailures(clientKey) {
+  if (clientKey === undefined) {
+    delete globalThis.__ompWebAuthThrottle;
+    return;
+  }
+  getThrottleRoot().clients.delete(clientKey);
 }
 
 function constantTimeStringEqual(actual, expected) {

@@ -70,3 +70,16 @@ project's resources loaded.
 The store is omp-portal's own. Trusting a project in the browser does not change
 what `omp` does in a terminal — the CLI already loads everything — and running
 `omp` in a project does not mark it trusted for the browser.
+
+## Residual risk: instructions are not sandboxed
+
+The trust gate is an execution gate, not a sandbox. A project's `SYSTEM.md`,
+`APPEND_SYSTEM.md`, `AGENTS.md`, skills and rules are loaded as data for both
+trusted and untrusted projects, and the resulting agent still runs with the
+server process's privileges. An untrusted repository can therefore attempt
+prompt injection even though its extensions, hooks, tools and MCP servers stay
+dormant. The toolbar shows when a project is in restricted mode, and the trust
+dialog says explicitly that instructions still load. For work on code you do not
+trust, run omp-portal with narrowly scoped mounts and no ambient credentials
+(for example the Docker Compose example) instead of relying on the trust gate as
+a security boundary.

@@ -54,6 +54,8 @@ export interface WebAuthStoreOptions {
   params?: Partial<Omit<WebAuthDigest, "algorithm" | "salt" | "hash">>;
   policy?: WebAuthPolicy;
   now?: number;
+  /** Throttle bucket for the requesting client; empty/absent is the process-wide bucket. */
+  clientKey?: string;
 }
 
 export interface WebAuthThrottleStatus {
@@ -86,7 +88,7 @@ export declare const WEB_AUTH_FILENAME: string;
 export declare const WEB_AUTH_USERNAME: string;
 
 export declare function clearVerificationCache(): void;
-export declare function clearWebAuthFailures(): void;
+export declare function clearWebAuthFailures(clientKey?: string): void;
 export declare function clearWebPassword(options?: WebAuthStoreOptions): WebAuthStatus;
 export declare function consumeRecoveryCode(
   code: unknown,
@@ -98,11 +100,11 @@ export declare function createDigest(
   params?: WebAuthStoreOptions["params"],
 ): WebAuthDigest;
 export declare function getWebAuthStatus(options?: WebAuthStoreOptions): WebAuthStatus;
-export declare function getWebAuthThrottleStatus(now?: number): WebAuthThrottleStatus;
+export declare function getWebAuthThrottleStatus(now?: number, clientKey?: string): WebAuthThrottleStatus;
 export declare function issueRecoveryCode(options?: WebAuthStoreOptions): RecoveryIssueResult;
 export declare function normalizeRecoveryCode(code: unknown): string;
 export declare function readWebAuthState(file?: string): WebAuthState;
-export declare function recordWebAuthFailure(password: string, now?: number): void;
+export declare function recordWebAuthFailure(password: string, now?: number, clientKey?: string): void;
 export declare function resolveAgentDir(env?: NodeJS.ProcessEnv): string;
 export declare function resolveWebAuthFile(env?: NodeJS.ProcessEnv): string;
 export declare function resolveWebAuthPolicy(options?: WebAuthStoreOptions): WebAuthPolicy;
