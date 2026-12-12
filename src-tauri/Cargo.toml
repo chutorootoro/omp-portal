@@ -1,6 +1,6 @@
 [package]
 name = "omp-desktop"
-version = "0.9.12"
+version = "0.9.13"
 description = "Tauri v2 desktop shell for omp-portal"
 authors = ["omp-portal contributors"]
 edition = "2021"
