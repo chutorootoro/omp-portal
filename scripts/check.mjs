@@ -11,12 +11,13 @@
  * This wrapper:
  *   - allows one heavy check at a time per checkout,
  *   - caps the checker's JS heap, so it turns into GC pressure instead of swap,
- *   - on a root systemd host, re-executes inside a transient scope capped by
+ *   - on a systemd host (system scope as root, `--user` scope for user
+ *     services), re-executes inside a transient scope capped by
  *     MemoryMax/MemorySwapMax, so the kernel kills the check, never the panel,
  *   - refuses to start on Linux when MemAvailable is too low.
  *
  * Tunables (all optional):
- *   OMP_CHECK_HEAP_MB        V8 old-space cap for the checker (512; 0 = off)
+ *   OMP_CHECK_HEAP_MB        V8 old-space cap (typecheck: 1024, lint: 512; 0 = off)
  *   OMP_CHECK_MIN_FREE_MB    MemAvailable required before starting (512; 0 = off)
  *   OMP_CHECK_MEMORY_MB      systemd scope MemoryMax (1024)
  *   OMP_CHECK_SWAP_MB        systemd scope MemorySwapMax (1024)
@@ -35,12 +36,12 @@ const REPO_ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 
 const CHECKS = {
-  typecheck: { binary: "tsc", args: ["--noEmit"] },
-  lint: { binary: "eslint", args: ["."] },
+  // A cold `tsc` (no tsconfig.tsbuildinfo, e.g. right after `bun install`)
+  // peaks around 730 MB RSS and OOMs under 512 MB; lint stays at 512 MB.
+  typecheck: { binary: "tsc", args: ["--noEmit"], defaultHeapMb: 1024 },
+  lint: { binary: "eslint", args: ["."], defaultHeapMb: 512 },
 };
 
-/** Checkers keep their working set bounded; the cap is the ceiling, not a target. */
-const DEFAULT_HEAP_MB = 512;
 /** Below this MemAvailable a checker is refused instead of risking a global OOM. */
 const DEFAULT_MIN_FREE_MB = 512;
 /** The scope must fit one bounded checker next to the panel. */
@@ -87,13 +88,22 @@ function assertMemoryAvailable(env) {
   }
 }
 
-/** A root systemd service can hand the checker its own memory budget. */
+/**
+ * Root services use a system scope; user services use `systemd-run --user`
+ * when their user manager bus is reachable. Without a bus, run uncapped
+ * rather than failing a check that previously worked without a scope.
+ */
+function systemdScopePrefix(env) {
+  if (process.platform !== "linux" || !env.INVOCATION_ID) return null;
+  if (process.getuid?.() === 0) {
+    return existsSync("/run/systemd/system") ? [] : null;
+  }
+  const runtimeDir = env.XDG_RUNTIME_DIR;
+  return runtimeDir && existsSync(join(runtimeDir, "bus")) ? ["--user"] : null;
+}
+
 function canUseScope(env) {
-  return process.platform === "linux"
-    && Boolean(env.INVOCATION_ID)
-    && process.getuid?.() === 0
-    && existsSync("/run/systemd/system")
-    && env.OMP_CHECK_IN_SCOPE !== "1";
+  return env.OMP_CHECK_IN_SCOPE !== "1" && systemdScopePrefix(env) !== null;
 }
 
 function checkerPath(binary) {
@@ -127,9 +137,11 @@ function acquireCheckLock() {
 function runScoped(check, env) {
   const memoryMb = envInt(env, "OMP_CHECK_MEMORY_MB", DEFAULT_SCOPE_MEMORY_MB, 256, 8192);
   const swapMb = envInt(env, "OMP_CHECK_SWAP_MB", DEFAULT_SCOPE_SWAP_MB, 0, 16384);
+  const scopePrefix = systemdScopePrefix(env) ?? [];
   const result = spawnSync(
     "systemd-run",
     [
+      ...scopePrefix,
       "--scope", "--collect", "--quiet",
       "-p", `MemoryMax=${memoryMb}M`,
       "-p", `MemorySwapMax=${swapMb}M`,
@@ -148,7 +160,7 @@ function runScoped(check, env) {
 
 function runCheck(check, env) {
   const spec = CHECKS[check];
-  const heapMb = envInt(env, "OMP_CHECK_HEAP_MB", DEFAULT_HEAP_MB, 0, 4096);
+  const heapMb = envInt(env, "OMP_CHECK_HEAP_MB", spec.defaultHeapMb, 0, 4096);
   const nodeOptions = heapMb > 0
     ? `${env.NODE_OPTIONS ? `${env.NODE_OPTIONS} ` : ""}--max-old-space-size=${heapMb}`
     : env.NODE_OPTIONS;

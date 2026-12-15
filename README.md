@@ -47,12 +47,16 @@ the old build for the whole compile, and the server accepts only one install at
 a time (a second request gets `409`, and `GET /api/updates` reports
 `installing` so a reloaded tab cannot start another build). On a small host the
 build refuses to start when `MemAvailable` is below `OMP_UPDATE_MIN_FREE_MB`
-(600), runs one static worker (`OMP_BUILD_WORKERS`) with a 768 MB heap
-(`OMP_BUILD_HEAP_MB`), and — on a root systemd host — runs in a transient scope
-capped by `OMP_UPDATE_BUILD_MEMORY_MB` (1400) and `OMP_UPDATE_BUILD_SWAP_MB`
-(2048), so an out-of-memory build is killed without taking the panel with it.
-Set `OMP_PORTAL_REPO_DIR` if the server's working directory is not the checkout,
-and `OMP_PORTAL_RESTART_COMMAND` to override `systemctl restart omp-web`.
+(1024), runs `bun run typecheck` with a 1024 MB V8 heap
+(`OMP_UPDATE_TYPECHECK_HEAP_MB`), then builds with one static worker
+(`OMP_BUILD_WORKERS`) and a 768 MB heap (`OMP_BUILD_HEAP_MB`). Under systemd it
+runs in a transient scope (system scope as root, `systemd-run --user --scope`
+for user services) capped by `OMP_UPDATE_BUILD_MEMORY_MB` (1400) and
+`OMP_UPDATE_BUILD_SWAP_MB` (2048), so an out-of-memory build is killed without
+taking the panel with it. Set `OMP_PORTAL_REPO_DIR` if the server's working
+directory is not the checkout, and `OMP_PORTAL_RESTART_COMMAND` to override
+`systemctl restart omp-web` (root) or `systemctl --user restart omp-web`
+(non-root).
 
 **Optional global install** (once the package is published):
 
@@ -246,12 +250,13 @@ bun test
 ```
 
 `typecheck` and `lint` go through `scripts/check.mjs`: one check runs at a time
-per checkout, the checker's JS heap is capped (`OMP_CHECK_HEAP_MB`, 512), and on
-a root systemd host the check runs in a transient scope capped by
-`OMP_CHECK_MEMORY_MB` (1024) and `OMP_CHECK_SWAP_MB` (1024), so an
-out-of-memory check is killed without taking the panel and its sessions with it.
-On Linux it also refuses to start below `OMP_CHECK_MIN_FREE_MB` (512) free;
-`OMP_CHECK_MIN_FREE_MB=0` overrides that.
+per checkout, the checker's JS heap is capped (`OMP_CHECK_HEAP_MB`; 1024 for
+`typecheck`, which needs ~730 MB RSS on a cold cache, and 512 for `lint`), and
+on a systemd host the check runs in a transient scope (system scope as root,
+`--user` scope for user services) capped by `OMP_CHECK_MEMORY_MB` (1024) and
+`OMP_CHECK_SWAP_MB` (1024), so an out-of-memory check is killed without taking
+the panel and its sessions with it. On Linux it also refuses to start below
+`OMP_CHECK_MIN_FREE_MB` (512) free; `OMP_CHECK_MIN_FREE_MB=0` overrides that.
 
 Avoid running `bun run build` during local development. It writes to `.next/` and can interfere with the dev server; leave builds for release work.
 

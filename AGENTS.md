@@ -296,16 +296,21 @@ custom distDir, then renames the staging tree over `.next` and schedules the
 restart. The `.next-update` and `.next-previous` directories are gitignored.
 
 Small hosts need more than a staging directory: the build refuses to start when
-`MemAvailable` is below `OMP_UPDATE_MIN_FREE_MB` (600), uses one worker
-(`OMP_BUILD_WORKERS`) and a 768 MB JS heap (`OMP_BUILD_HEAP_MB`), and on a root
-systemd host runs in a transient scope capped by `OMP_UPDATE_BUILD_MEMORY_MB`
-(1400) and `OMP_UPDATE_BUILD_SWAP_MB` (2048). An out-of-memory build then dies
-inside its own cgroup instead of taking the panel with it. The low-memory
-preflight returns `503` with `code: "omp-update-low-memory"` so the dialog can
-tell the operator to free memory or restart the panel.
+`MemAvailable` is below `OMP_UPDATE_MIN_FREE_MB` (1024), runs `bun run typecheck`
+with `OMP_UPDATE_TYPECHECK_HEAP_MB` (1024, because a cold `tsc` peaks around
+730 MB RSS), then uses one worker (`OMP_BUILD_WORKERS`) and a 768 MB JS heap
+(`OMP_BUILD_HEAP_MB`). Under systemd it runs in a transient scope (system scope
+as root, `systemd-run --user --scope` for user services) capped by
+`OMP_UPDATE_BUILD_MEMORY_MB` (1400) and `OMP_UPDATE_BUILD_SWAP_MB` (2048). An
+out-of-memory build then dies inside its own cgroup instead of taking the panel
+with it. The low-memory preflight returns `503` with
+`code: "omp-update-low-memory"` so the dialog can tell the operator to free
+memory or restart the panel.
 
 A successful git install returns `restartScheduled` and the detached restart
-runs two seconds later. The update dialog then polls `/api/updates` until
+(`systemctl restart omp-web` as root, `systemctl --user restart omp-web` for
+non-root services, or `OMP_PORTAL_RESTART_COMMAND`) runs two seconds later.
+The update dialog then polls `/api/updates` until
 `currentAppVersion` changes and calls `window.location.reload()`, so open tabs
 land on the build the restarted server actually serves; npm/bun installs report
 `restartScheduled: false` and keep the manual-restart message.
@@ -319,8 +324,9 @@ The panel hosts every live `AgentSession` in-process and peaks around 1.5 GB on
 a 2 GB host. `bun run typecheck` / `bun run lint` therefore run through
 `scripts/check.mjs`, which: holds one check at a time per checkout (a second
 invocation fails fast), caps the checker's V8 old space
-(`OMP_CHECK_HEAP_MB`, 512), and on a root systemd host re-executes inside a
-transient scope (`OMP_CHECK_MEMORY_MB` 1024, `OMP_CHECK_SWAP_MB` 1024) so the
+(`OMP_CHECK_HEAP_MB`; 1024 for `typecheck`, 512 for `lint`), and on a systemd
+host re-executes inside a transient scope (system scope as root, `--user` scope
+for user services; `OMP_CHECK_MEMORY_MB` 1024, `OMP_CHECK_SWAP_MB` 1024) so the
 kernel kills the check rather than the panel. Linux preflight refuses to start
 when `MemAvailable` is below `OMP_CHECK_MIN_FREE_MB` (512; `0` disables it).
 `eslint.config.mjs` ignores `**/.next*/**`, because the live distDir and the

@@ -24,8 +24,13 @@ const MAX_CHANGELOG_LENGTH = 40_000;
 /** Small hosts build reliably with one static worker and a bounded heap. */
 const DEFAULT_BUILD_WORKERS = 1;
 const DEFAULT_BUILD_HEAP_MB = 768;
-/** Below this MemAvailable the build is refused instead of risking an OOM. */
-const DEFAULT_MIN_FREE_MB = 600;
+/**
+ * A cold `tsc` after `bun install` peaks around 730 MB RSS and exceeds
+ * `check.mjs`'s 512 MB default; 1024 MB leaves headroom without touching build.
+ */
+const DEFAULT_TYPECHECK_HEAP_MB = 1024;
+/** Covers a cold typecheck (~730 MB RSS) plus headroom; below this, refuse. */
+const DEFAULT_MIN_FREE_MB = 1024;
 const DEFAULT_BUILD_MEMORY_MB = 1400;
 const DEFAULT_BUILD_SWAP_MB = 2048;
 /**
@@ -455,21 +460,33 @@ export function stagedBuildEnvironment(env: NodeJS.ProcessEnv = process.env): Re
   };
 }
 
-function canUseBuildScope(env: NodeJS.ProcessEnv): boolean {
-  return process.platform === "linux"
-    && Boolean(env.INVOCATION_ID)
-    && process.getuid?.() === 0
-    && existsSync("/run/systemd/system");
+/** Keep the update's typecheck heap explicit rather than implicit in `check.mjs`. */
+export function updateTypecheckEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const heapMb = envInt(env, "OMP_UPDATE_TYPECHECK_HEAP_MB", DEFAULT_TYPECHECK_HEAP_MB, 512, 4096);
+  return { OMP_CHECK_HEAP_MB: String(heapMb) };
+}
+
+/**
+ * Root services use a system scope; user services use `systemd-run --user`
+ * when their user manager bus is reachable, and otherwise build uncapped.
+ */
+function systemdScopePrefix(env: NodeJS.ProcessEnv): string[] | null {
+  if (process.platform !== "linux" || !env.INVOCATION_ID) return null;
+  if (process.getuid?.() === 0) return existsSync("/run/systemd/system") ? [] : null;
+  const runtimeDir = env.XDG_RUNTIME_DIR;
+  return runtimeDir && existsSync(join(runtimeDir, "bus")) ? ["--user"] : null;
 }
 
 async function runStagedBuild(dir: string, env: NodeJS.ProcessEnv): Promise<string> {
   const buildEnv = stagedBuildEnvironment(env);
-  if (canUseBuildScope(env)) {
+  const scopePrefix = systemdScopePrefix(env);
+  if (scopePrefix) {
     // A memory-capped transient scope makes the kernel kill the build, never
     // the panel, when even one worker does not fit beside the running server.
     const memoryMb = envInt(env, "OMP_UPDATE_BUILD_MEMORY_MB", DEFAULT_BUILD_MEMORY_MB, 512, 8192);
     const swapMb = envInt(env, "OMP_UPDATE_BUILD_SWAP_MB", DEFAULT_BUILD_SWAP_MB, 0, 16384);
     return runUpdateCommand("systemd-run", [
+      ...scopePrefix,
       "--scope", "--collect", "--quiet",
       "-p", `MemoryMax=${memoryMb}M`,
       "-p", `MemorySwapMax=${swapMb}M`,
@@ -534,8 +551,19 @@ function swapStagedDistDir(dir: string): void {
   rmSync(previous, { recursive: true, force: true });
 }
 
+/**
+ * Root services live in the system manager; non-root services are normally
+ * `--user` units. A non-root *system* unit (User=...) must set
+ * `OMP_PORTAL_RESTART_COMMAND`, since its uid cannot manage the system unit.
+ */
+export function resolveRestartCommand(env: NodeJS.ProcessEnv, uid = process.getuid?.()): string {
+  if (env.OMP_PORTAL_RESTART_COMMAND) return env.OMP_PORTAL_RESTART_COMMAND;
+  if (!env.INVOCATION_ID) return "";
+  return uid === 0 ? "systemctl restart omp-web" : "systemctl --user restart omp-web";
+}
+
 function scheduleRestart(env: NodeJS.ProcessEnv): boolean {
-  const command = env.OMP_PORTAL_RESTART_COMMAND ?? (env.INVOCATION_ID ? "systemctl restart omp-web" : "");
+  const command = resolveRestartCommand(env);
   if (!command || env.OMP_PORTAL_DISABLE_RESTART === "1") return false;
   const child = spawn("sh", ["-c", `sleep 2; ${command}`], {
     detached: true,
@@ -576,8 +604,12 @@ async function performOmpWebUpdateInstall({ manager, repoDir, env = process.env 
     try {
       // Next's in-build TypeScript pass peaks above the whole process budget
       // on a 2 GB host. Run the same check as its own process first, then tell
-      // the build to skip the duplicate.
-      output.push(await runUpdateCommand("bun", ["run", "typecheck"], TYPECHECK_TIMEOUT_MS, dir));
+      // the build to skip the duplicate. Give it an explicit heap budget: a
+      // cold `tsc` after `bun install` exceeds the checker's 512 MB lint cap.
+      output.push(await runUpdateCommand(
+        "bun", ["run", "typecheck"], TYPECHECK_TIMEOUT_MS, dir,
+        updateTypecheckEnvironment(env),
+      ));
       output.push(await runStagedBuild(dir, env));
     } finally {
       restoreBuildConfig(buildConfig);
