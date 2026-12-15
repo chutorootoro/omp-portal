@@ -1,6 +1,7 @@
 import { stat } from "fs/promises";
 import { resolve } from "path";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
 import {
   loadModelsWithCache,
   withModelRuntimeError,
@@ -42,6 +43,7 @@ async function loadModels(cwd: string): Promise<ModelsData> {
     id: m.id,
     name: m.name,
     provider: m.provider,
+    providerName: getProviderDefinition(m.provider)?.name ?? m.provider,
   })).sort(compareModelEntries);
   for (const m of visible) {
     const key = `${m.provider}:${m.id}`;

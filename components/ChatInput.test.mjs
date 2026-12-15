@@ -101,7 +101,7 @@ test("shows and locks the optimistic model while a switch is pending", () => {
   assert.match(html, /animation:spin 0\.8s linear infinite/);
 });
 
-test("filters model options by name and id", () => {
+test("filters model options by name, id, and provider", () => {
   const options = [
     { provider: "ollama", modelId: "qwen3:latest", name: "Qwen 3" },
     { provider: "anthropic", modelId: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
@@ -110,10 +110,28 @@ test("filters model options by name and id", () => {
 
   assert.deepEqual(filterModelOptions(options, "QWEN"), [options[0]]);
   assert.deepEqual(filterModelOptions(options, "claude-sonnet"), [options[1]]);
-  assert.equal(filterModelOptions(options, "OpenAI").length, 0);
-  assert.equal(filterModelOptions(options, "anthropic/claude").length, 0);
+  assert.deepEqual(filterModelOptions(options, "OpenAI"), [options[2]]);
+  assert.deepEqual(filterModelOptions(options, "anthropic/claude"), [options[1]]);
+  assert.deepEqual(filterModelOptions(options, "openai gpt"), [options[2]]);
   assert.equal(filterModelOptions(options, "missing").length, 0);
   assert.equal(filterModelOptions(options, "  "), options);
+});
+
+test("finds Kimi Code models by provider and domain aliases even when model names omit Kimi", () => {
+  const kimi = [
+    { provider: "kimi-code", modelId: "k3.1-pro", name: "K3.1 Pro", providerName: "Kimi Code (China)" },
+    { provider: "kimi-code", modelId: "k3.1-pro-highspeed", name: "K3.1 Pro Highspeed 2x Usage Cost", providerName: "Kimi Code (China)" },
+    { provider: "kimi-code", modelId: "k3", name: "K3 (Retiring Dec 18)", providerName: "Kimi Code (China)" },
+    { provider: "kimi-code", modelId: "k3-256k", name: "K3-256k (Retiring Dec 18)", providerName: "Kimi Code (China)" },
+    { provider: "kimi-code", modelId: "kimi-for-coding", name: "K2.8 Preview", providerName: "Kimi Code (China)" },
+    { provider: "kimi-code", modelId: "kimi-for-coding-highspeed", name: "K2.7 Code Highspeed", providerName: "Kimi Code (China)" },
+  ];
+
+  for (const query of ["kimi", "kimi.ai", "kimi.com", "kimi code"]) {
+    assert.deepEqual(filterModelOptions(kimi, query), kimi, `query: ${query}`);
+  }
+  assert.deepEqual(filterModelOptions(kimi, "k3.1 pro"), [kimi[0], kimi[1]]);
+  assert.deepEqual(filterModelOptions(kimi, "moonshot 256k"), [kimi[3]]);
 });
 
 test("restores text and base64 images when editing a user message", () => {

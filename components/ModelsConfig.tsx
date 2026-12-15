@@ -77,6 +77,8 @@ const PROVIDER_ICONS: Record<string, { Icon: IconComponent; hasColor: boolean }>
   "amazon-bedrock":         { Icon: AwsColorIcon,         hasColor: true },
   "azure-openai-responses": { Icon: AzureColorIcon,       hasColor: true },
   "kimi-coding":            { Icon: KimiColorIcon,        hasColor: true },
+  "kimi-code":              { Icon: KimiColorIcon,        hasColor: true },
+  "kimi-code-global":       { Icon: KimiColorIcon,        hasColor: true },
   "nvidia":                 { Icon: NvidiaColorIcon,      hasColor: true },
   "opencode":               { Icon: OpenCodeIcon,         hasColor: false },
   "opencode-go":            { Icon: OpenCodeIcon,         hasColor: false },
@@ -1179,7 +1181,7 @@ function ModelDetail({
 
 // ── OAuth detail ──────────────────────────────────────────────────────────────
 
-function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefresh: () => void }) {
+function OAuthDetail({ provider, cwd, onRefresh }: { provider: OAuthProvider; cwd?: string | null; onRefresh: () => void }) {
   const [loginState, setLoginState] = useState<OAuthLoginState>({ phase: "idle" });
   const { t } = useI18n();
   const [inputValue, setInputValue] = useState("");
@@ -1433,13 +1435,15 @@ function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefre
           </>
         )}
       </div>
+
+      {provider.loggedIn && <ProviderModelsList providerId={provider.id} cwd={cwd} />}
     </div>
   );
 }
 
 // ── API Key detail ────────────────────────────────────────────────────────────
 
-function ApiKeyDetail({ provider, onRefresh }: { provider: ApiKeyProvider; onRefresh: () => void }) {
+function ApiKeyDetail({ provider, cwd, onRefresh }: { provider: ApiKeyProvider; cwd?: string | null; onRefresh: () => void }) {
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -1565,7 +1569,56 @@ function ApiKeyDetail({ provider, onRefresh }: { provider: ApiKeyProvider; onRef
            {removing ? t("i18n.removing") : t("i18n.disconnect")}
         </button>
       )}
+
+      {provider.configured && <ProviderModelsList providerId={provider.id} cwd={cwd} />}
     </div>
+  );
+}
+
+/** Read-only roster for a built-in provider; switching stays in the chat input. */
+function ProviderModelsList({ providerId, cwd }: { providerId: string; cwd?: string | null }) {
+  const { t } = useI18n();
+  const [models, setModels] = useState<{ id: string; name: string }[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setModels(null);
+    const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
+    fetch(`/api/models${query}`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data: { modelList?: { id: string; name: string; provider: string }[] }) => {
+        if (!cancelled) setModels((data.modelList ?? []).filter((m) => m.provider === providerId));
+      })
+      .catch(() => {
+        if (!cancelled) setModels([]);
+      });
+    return () => { cancelled = true; };
+  }, [providerId, cwd]);
+
+  const count = models?.length ?? 0;
+  return (
+    <details style={{ borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+      <summary style={{ cursor: "pointer", fontSize: 12, fontWeight: 600, color: "var(--text-muted)" }}>
+        {t("i18n.providerModels", { count: models?.length ?? "…" })}
+      </summary>
+      <p style={{ margin: "6px 0 8px", fontSize: 11, color: "var(--text-dim)", lineHeight: 1.4 }}>
+        {t("i18n.providerModelsHint")}
+      </p>
+      {models === null ? (
+        <p style={{ margin: 0, fontSize: 12, color: "var(--text-dim)" }}>{t("i18n.loading")}</p>
+      ) : count === 0 ? (
+        <p style={{ margin: 0, fontSize: 12, color: "var(--text-dim)" }}>{t("i18n.providerModelsEmpty")}</p>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 220, overflowY: "auto" }}>
+          {models.map((m) => (
+            <div key={m.id} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 12, padding: "3px 0" }}>
+              <span style={{ color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.name}</span>
+              <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 11, flexShrink: 0 }}>{m.id}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -1918,12 +1971,12 @@ export function ModelsConfig({ cwd, onClose, embedded = false, onModelsChanged }
     if (selection.type === "oauth") {
       const p = oauthProviders.find((p) => p.id === selection.providerId);
       if (!p) return null;
-      return <OAuthDetail key={p.id} provider={p} onRefresh={refreshAuthProviders} />;
+      return <OAuthDetail key={p.id} provider={p} cwd={cwd} onRefresh={refreshAuthProviders} />;
     }
     if (selection.type === "apikey") {
       const p = apiKeyProviders.find((p) => p.id === selection.providerId);
       if (!p) return null;
-      return <ApiKeyDetail key={p.id} provider={p} onRefresh={refreshAuthProviders} />;
+      return <ApiKeyDetail key={p.id} provider={p} cwd={cwd} onRefresh={refreshAuthProviders} />;
     }
     if (selection.type === "provider") {
       const provider = config.providers?.[selection.name];
