@@ -312,6 +312,7 @@ export const enLocale: LocalePlugin = {
     "chat.thinkingHigh": "High reasoning",
     "chat.thinkingXhigh": "Extra-high reasoning",
     "chat.thinkingMax": "Max reasoning",
+    "chat.thinkingPersistent": "Sustained reasoning for long tasks",
     "chat.builtIn": "Built-in",
     "chat.extensions": "Extensions",
     "chat.customCommands": "Custom commands",

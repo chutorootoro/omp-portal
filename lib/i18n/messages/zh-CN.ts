@@ -312,6 +312,7 @@ export const zhCNLocale: LocalePlugin = {
     "chat.thinkingHigh": "高强度推理",
     "chat.thinkingXhigh": "超高强度推理",
     "chat.thinkingMax": "最高强度推理",
+    "chat.thinkingPersistent": "面向长时间任务的持续推理",
     "chat.builtIn": "内置",
     "chat.extensions": "扩展",
     "chat.customCommands": "自定义命令",
