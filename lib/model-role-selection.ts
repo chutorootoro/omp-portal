@@ -8,6 +8,7 @@ export const MODEL_ROLE_THINKING_LEVELS = [
   "high",
   "xhigh",
   "max",
+  "persistent",
 ] as const;
 
 export type ModelRoleThinkingLevel = typeof MODEL_ROLE_THINKING_LEVELS[number];
