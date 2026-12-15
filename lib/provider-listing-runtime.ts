@@ -1,4 +1,5 @@
 import { getOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
+import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
 import { PROVIDER_DESCRIPTORS } from "@oh-my-pi/pi-catalog/provider-models/descriptors";
 import type { ProviderCredentialType, ProviderListingInput } from "@/lib/provider-listing";
 import { getOmpRuntime } from "@/lib/omp-runtime";
@@ -56,7 +57,7 @@ export async function collectProviderListingInputs(): Promise<ProviderListingInp
     const origin = authStorage.keys.source(id);
     return {
       id,
-      name: oauth?.name ?? id,
+      name: oauth?.name ?? getProviderDefinition(id)?.name ?? id,
       // Every catalog provider accepts a bearer key; OAuth-only logins do not.
       hasApiKeyLogin: descriptorsById.has(id) || modelCounts.has(id),
       hasOAuth: Boolean(oauth),

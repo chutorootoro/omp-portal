@@ -53,6 +53,7 @@ interface ModelOption {
   provider: string;
   modelId: string;
   name: string;
+  providerName?: string;
 }
 
 interface Props {
@@ -65,7 +66,7 @@ interface Props {
   model?: { provider: string; modelId: string } | null;
   isAutoModelSelection?: boolean;
   modelNames?: Record<string, string>;
-  modelList?: { id: string; name: string; provider: string }[];
+  modelList?: { id: string; name: string; provider: string; providerName?: string }[];
   modelError?: string | null;
   /** Diagnostics from resolving `enabledModels`, e.g. a pattern that matched nothing. */
   modelScopeWarnings?: string[];
@@ -136,15 +137,34 @@ function compareModelOptions(a: ModelOption, b: ModelOption): number {
     || MODEL_OPTION_COLLATOR.compare(a.modelId, b.modelId);
 }
 
-export function filterModelOptions(options: ModelOption[], query: string): ModelOption[] {
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  if (!normalizedQuery) return options;
+/**
+ * Model names from a subscription endpoint often omit the vendor (`k3.1-pro`),
+ * so matching only name + id hides them when the user searches by provider.
+ */
+const PROVIDER_SEARCH_ALIASES: Record<string, readonly string[]> = {
+  "kimi-code": ["kimi", "kimi.ai", "kimi.com", "moonshot", "kimi code"],
+  "kimi-code-global": ["kimi", "kimi.ai", "kimi.com", "moonshot", "kimi code"],
+  "kimi-coding": ["kimi", "kimi.ai", "moonshot", "kimi code"],
+  "moonshot": ["kimi", "moonshot"],
+  "moonshotai": ["kimi", "moonshot"],
+  "moonshotai-cn": ["kimi", "moonshot"],
+};
 
-  return options.filter((option) => (
-    `${option.name} ${option.modelId}`
-      .toLocaleLowerCase()
-      .includes(normalizedQuery)
-  ));
+export function filterModelOptions(options: ModelOption[], query: string): ModelOption[] {
+  const tokens = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return options;
+
+  return options.filter((option) => {
+    const haystack = [
+      option.name,
+      option.modelId,
+      option.provider,
+      `${option.provider}/${option.modelId}`,
+      option.providerName ?? "",
+      ...(PROVIDER_SEARCH_ALIASES[option.provider] ?? []),
+    ].join(" ").toLocaleLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
 }
 
 const THINKING_LEVELS = ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -1366,7 +1386,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   // Build model options: prefer modelList (has provider info), fallback to modelNames
   const modelOptions: ModelOption[] = (() => {
     if (modelList && modelList.length > 0) {
-      return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name })).sort(compareModelOptions);
+      return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name, providerName: m.providerName })).sort(compareModelOptions);
     }
     return Object.entries(modelNames ?? {}).map(([modelId, name]) => ({
       provider: model?.provider ?? "unknown",
@@ -1378,11 +1398,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const showModelFilter = modelOptions.length > MODEL_FILTER_THRESHOLD;
 
   // Group options by provider, preserving insertion order
-  const modelsByProvider: { provider: string; options: ModelOption[] }[] = [];
+  const modelsByProvider: { provider: string; providerName?: string; options: ModelOption[] }[] = [];
   for (const opt of filteredModelOptions) {
     const group = modelsByProvider.find((g) => g.provider === opt.provider);
     if (group) group.options.push(opt);
-    else modelsByProvider.push({ provider: opt.provider, options: [opt] });
+    else modelsByProvider.push({ provider: opt.provider, providerName: opt.providerName, options: [opt] });
   }
 
   // omp's roles, in omp's own order, minus the ones it hides from its selector
@@ -2415,7 +2435,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                                 textTransform: "uppercase", letterSpacing: "0.07em",
                                 borderTop: gi > 0 ? "1px solid var(--border)" : "none",
                               }}>
-                                {group.provider}
+                                {group.providerName ?? group.provider}
                               </div>
                             )}
                             {group.options.map((opt) => {

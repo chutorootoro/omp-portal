@@ -62,6 +62,18 @@ const KNOWN_PROVIDER_HOSTS: Record<string, readonly string[]> = {
   google: ["generativelanguage.googleapis.com"],
   openai: ["api.openai.com"],
   openrouter: ["openrouter.ai"],
+  "kimi-code": ["api.kimi.com"],
+  "kimi-code-global": ["api.kimi.ai"],
+};
+/** omp provider ids whose models.dev entry uses a different slug or display name. */
+const PROVIDER_CATALOG_ALIASES: Record<string, readonly string[]> = {
+  "kimi-code": ["kimi-code-plan-cn", "kimi for coding (kimi.com)"],
+  "kimi-code-global": ["kimi-code-plan-global", "kimi for coding (kimi.ai)"],
+};
+/** Flat-rate subscription plans publish 0/0 on models.dev, not a free token price. */
+const ZERO_PRICE_PLAN_PROVIDERS: Record<string, true> = {
+  "kimi-code-plan-cn": true,
+  "kimi-code-plan-global": true,
 };
 const SUPPORTED_INPUT_MODALITIES = new Set(["text", "image"]);
 
@@ -124,8 +136,10 @@ function hostMatches(actual: string, expected: string): boolean {
 function providerMatches(entry: ModelCatalogEntry, providerHint: string): boolean {
   const normalizedHint = normalizeProvider(providerHint);
   if (!normalizedHint) return false;
-  return normalizeProvider(entry.providerId) === normalizedHint
-    || normalizeProvider(entry.providerName) === normalizedHint;
+  const aliases = PROVIDER_CATALOG_ALIASES[providerHint.trim().toLocaleLowerCase()] ?? [];
+  const accepted = [normalizedHint, ...aliases.map(normalizeProvider)];
+  return accepted.includes(normalizeProvider(entry.providerId))
+    || accepted.includes(normalizeProvider(entry.providerName));
 }
 
 function baseUrlMatches(entry: ModelCatalogEntry, baseUrl: string): boolean {
@@ -148,6 +162,9 @@ function exactModelMatches(entry: ModelCatalogEntry, query: string): boolean {
 function validPrice(entry: ModelCatalogEntry): entry is ModelCatalogEntry & {
   cost: ModelCatalogCost & { input: number; output: number };
 } {
+  if (ZERO_PRICE_PLAN_PROVIDERS[entry.providerId] && entry.cost.input === 0 && entry.cost.output === 0) {
+    return false;
+  }
   return entry.cost.input !== undefined && entry.cost.output !== undefined;
 }
 
