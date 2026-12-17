@@ -139,7 +139,9 @@ export function selectInitialModelScope(
   const defaultVisible = !requested && !fallbackScoped && defaultRef
     ? scope.visible.find((model) => matchesModel(model, defaultRef))
     : undefined;
-  const selectedModel = requested ?? fallbackScoped?.model ?? defaultVisible;
+  // A removed default role must not leave a new session without any model.
+  const firstVisible = !requested && !fallbackScoped && !defaultVisible ? scope.visible[0] : undefined;
+  const selectedModel = requested ?? fallbackScoped?.model ?? defaultVisible ?? firstVisible;
   const scopedSelection = requestedScoped ?? fallbackScoped;
   const thinkingLevel = options.thinkingLevel ?? scopedSelection?.thinkingLevel;
 

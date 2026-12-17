@@ -18,6 +18,7 @@ import { stripAnsi } from "@/lib/ansi";
 import { canApplySessionIdentity, isPromptRejectedError, sendAgentCommand, type RuntimeSessionBinding } from "@/lib/agent-client";
 import { rememberSessionContinuation, clearSessionContinuation } from "@/lib/workspace-memory";
 import { getToolNamesForPreset, type ToolEntry } from "@/lib/tool-presets";
+import { formatModelUnavailableError, isModelInCatalog } from "@/lib/model-health";
 import type { ContextUsage, GoalStatusInfo, SessionStatsInfo, SlashCommandInfo } from "@/lib/omp-types";
 import type { ModelRoleAssignment } from "@/lib/api-types";
 
@@ -36,6 +37,8 @@ export interface SessionData {
     configuredThinkingLevel?: string;
     model: { provider: string; modelId: string } | null;
   };
+  /** False when the session's stored model is absent from the current catalog. */
+  modelAvailable?: boolean;
 }
 
 interface StreamingState {
@@ -81,6 +84,8 @@ type AgentStateResponse = {
   runtimeId?: string;
   sessionId?: string;
   model?: { provider: string; id: string };
+  modelUnavailable?: { provider: string; modelId: string } | null;
+  modelFallbackMessage?: string;
   contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null } | null;
   systemPrompt?: string;
   thinkingLevel?: string;
@@ -375,6 +380,16 @@ type SlashCommandsResponse = {
   commands?: SlashCommandInfo[];
 };
 
+function resolveDefaultModelEntry(response: ModelsResponse): SelectedModel | null {
+  const list = response.modelList ?? [];
+  const match = response.defaultModel
+    ? list.find((m) => m.id === response.defaultModel?.modelId && m.provider === response.defaultModel?.provider)
+    : undefined;
+  const display = match ?? list[0];
+  if (display) return { provider: display.provider, modelId: display.id };
+  return response.defaultModel ?? null;
+}
+
 export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
     session, newSessionCwd, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked,
@@ -480,6 +495,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const currentModel = currentModelOverride ?? data?.context.model ?? pendingModel ?? null;
   const displayModel = isNew ? (newSessionModel ?? newSessionDefaultModel) : currentModel;
+  const serverModelMissing = data?.modelAvailable === false
+    && data.context.model?.provider === displayModel?.provider
+    && data.context.model?.modelId === displayModel?.modelId;
+  const modelUnavailable = !isNew && displayModel
+    && (serverModelMissing || (modelList.length > 0 && !isModelInCatalog(modelList, displayModel)))
+    ? displayModel
+    : null;
 
   const sessionStats = useMemo(() => {
     if (sessionStatsOverride) {
@@ -1645,6 +1667,36 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [addNotice, cancelEventStreamGrace, handleExtensionUiRequest, loadSession, notifyPromptStage, onAgentEnd, followSessionIdentity, followRuntimeState, refreshContextUsage, scheduleEventStreamClose, settleUiStage]);
   handleAgentEventRef.current = handleAgentEvent;
 
+  const loadModels = useCallback(async (signal?: AbortSignal): Promise<ModelsResponse | null> => {
+    const modelCwd = newSessionCwd ?? session?.cwd ?? "";
+    const modelsUrl = modelCwd ? `/api/models?cwd=${encodeURIComponent(modelCwd)}` : "/api/models";
+    const res = await fetch(modelsUrl, signal ? { signal } : undefined);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const d = await res.json() as ModelsResponse;
+    setModelNames(d.models);
+    setModelError(d.modelError ?? null);
+    setModelScopeWarnings(d.modelScopeWarnings ?? []);
+    setModelThinkingLevels(d.thinkingLevels ?? {});
+    setModelThinkingLevelMaps(d.thinkingLevelMaps ?? {});
+    setModelRoles(d.roles ?? []);
+    const nextModelList = d.modelList ?? [];
+    setModelList(nextModelList);
+    if (isNew && !sessionIdRef.current) {
+      const match = d.defaultModel
+        ? nextModelList.find((m) => m.id === d.defaultModel?.modelId && m.provider === d.defaultModel?.provider)
+        : undefined;
+      const displayModel = match ?? nextModelList[0];
+      setNewSessionDefaultModel(displayModel ? { provider: displayModel.provider, modelId: displayModel.id } : null);
+      // An `enabledModels` pattern may pin a thinking level (`anthropic/*:high`).
+      // Like pi, apply it to the model a new session starts with.
+      const pinned = displayModel && d.thinkingLevelPins?.[`${displayModel.provider}/${displayModel.id}`];
+      if (thinkingLevelOverrideRef.current === null) {
+        setThinkingLevel((pinned as ThinkingLevelOption | undefined) ?? "auto");
+      }
+    }
+    return d;
+  }, [isNew, newSessionCwd, session?.cwd]);
+
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
     const trimmedMessage = message.trim();
     if (!trimmedMessage && !images?.length) return;
@@ -1686,6 +1738,28 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     let promptRequestStarted = false;
 
     try {
+      // Refresh the catalog before every send so a model removed from
+      // models.yml after the page loaded is rejected here instead of upstream.
+      let refreshedModels: ModelsResponse | null = null;
+      try {
+        refreshedModels = await loadModels();
+      } catch {
+        // The server validates the active model before sending too; keep sending
+        // when the model list cannot be refreshed.
+      }
+      const freshList = refreshedModels?.modelList ?? [];
+      if (freshList.length > 0) {
+        const freshDefault = resolveDefaultModelEntry(refreshedModels!);
+        const selectedModel = isNew ? (newSessionModel ?? freshDefault) : displayModel;
+        if (selectedModel && !isModelInCatalog(freshList, selectedModel)) {
+          throw new Error(formatModelUnavailableError({
+            provider: selectedModel.provider,
+            modelId: selectedModel.modelId,
+            availableModels: freshList,
+            defaultModel: refreshedModels?.defaultModel ?? null,
+          }));
+        }
+      }
       if (isNew && newSessionCwd) {
         const selectedModel = newSessionModel;
         const existingSid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
@@ -1760,7 +1834,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setAgentPhase(null);
       dispatch({ type: "end" });
     }
-  }, [isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, opts.chatInputRef]);
+  }, [isNew, newSessionCwd, newSessionModel, displayModel, loadModels, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, opts.chatInputRef]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (agentRunningRef.current || bashRunningRef.current) return;
@@ -1955,35 +2029,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setIsCompacting(false);
     }
   }, [isCompacting, loadSession]);
-
-  const loadModels = useCallback(async (signal?: AbortSignal) => {
-    const modelCwd = newSessionCwd ?? session?.cwd ?? "";
-    const modelsUrl = modelCwd ? `/api/models?cwd=${encodeURIComponent(modelCwd)}` : "/api/models";
-    const res = await fetch(modelsUrl, signal ? { signal } : undefined);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const d = await res.json() as ModelsResponse;
-    setModelNames(d.models);
-    setModelError(d.modelError ?? null);
-    setModelScopeWarnings(d.modelScopeWarnings ?? []);
-    setModelThinkingLevels(d.thinkingLevels ?? {});
-    setModelThinkingLevelMaps(d.thinkingLevelMaps ?? {});
-    setModelRoles(d.roles ?? []);
-    const nextModelList = d.modelList ?? [];
-    setModelList(nextModelList);
-    if (isNew && !sessionIdRef.current) {
-      const match = d.defaultModel
-        ? nextModelList.find((m) => m.id === d.defaultModel?.modelId && m.provider === d.defaultModel?.provider)
-        : undefined;
-      const displayModel = match ?? nextModelList[0];
-      setNewSessionDefaultModel(displayModel ? { provider: displayModel.provider, modelId: displayModel.id } : null);
-      // An `enabledModels` pattern may pin a thinking level (`anthropic/*:high`).
-      // Like pi, apply it to the model a new session starts with.
-      const pinned = displayModel && d.thinkingLevelPins?.[`${displayModel.provider}/${displayModel.id}`];
-      if (thinkingLevelOverrideRef.current === null) {
-        setThinkingLevel((pinned as ThinkingLevelOption | undefined) ?? "auto");
-      }
-    }
-  }, [isNew, newSessionCwd, session?.cwd]);
 
   const handleBuiltinSlashCommand = useCallback(async (text: string): Promise<BuiltinSlashCommandResult> => {
     if (!text.startsWith("/")) return { handled: false };
@@ -2438,7 +2483,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (e instanceof DOMException && e.name === "AbortError") return;
     });
     return () => controller.abort();
-  }, [loadModels, modelsRefreshKey]);
+  }, [loadModels, modelsRefreshKey, session?.id]);
 
   useEffect(() => {
     if (!compactResult) return;
@@ -2473,7 +2518,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     agentRunning, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, modelRoles, newSessionModel, toolPreset, thinkingLevel,
     effectiveThinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
-    isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,
+    isCompacting, compactError, compactResult, currentModel, displayModel, modelUnavailable, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages, subagents,
     notices: noticeState.visible, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection: isNew && newSessionModel === null,
@@ -2484,6 +2529,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // Refs
     sessionIdRef, eventSourceRef, messagesEndRef, scrollContainerRef,
     // Actions
+    refreshModels: loadModels,
     handleSend, handleAbort, handleFork, handleNavigate, handleModelChange, handleRoleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
     handleRecallQueue,

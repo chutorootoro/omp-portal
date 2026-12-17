@@ -217,7 +217,7 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onAttentionNeed
 
   const {
     loading, error, messages, entryIds, streamState,
-    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, modelRoles, toolPreset, thinkingLevel,
+    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelUnavailable, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, modelRoles, toolPreset, thinkingLevel,
     effectiveThinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
@@ -229,6 +229,7 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onAttentionNeed
     autoFollowPaused, resumeAutoFollow,
     goalStatus,
     sessionIdRef, messagesEndRef, scrollContainerRef,
+    refreshModels,
     handleSend, handleAbort, handleFork, handleNavigate, handleModelChange, handleRoleModelChange,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
     handleRecallQueue,
@@ -393,6 +394,8 @@ export function ChatWindow({ session, newSessionCwd, onAgentEnd, onAttentionNeed
       modelNames={modelNames}
       modelList={modelList}
       modelError={modelError}
+      modelUnavailable={modelUnavailable}
+      onModelMenuOpen={() => { void refreshModels().catch(() => {}); }}
       modelScopeWarnings={modelScopeWarnings}
       onModelChange={handleModelChange}
       modelRoles={modelRoles}

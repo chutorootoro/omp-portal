@@ -271,6 +271,8 @@ export const enLocale: LocalePlugin = {
     "chat.attachFile": "Attach file",
     "chat.filterModels": "Filter models…",
     "chat.noMatchingModels": "No matching models",
+    "chat.modelUnavailableTitle": "Model unavailable",
+    "chat.modelUnavailable": "Model {model} is no longer available. Pick a current model from the model menu.",
     "chat.modelRoles": "Roles",
     "chat.allModels": "All models",
     "roles.title": "Model roles",

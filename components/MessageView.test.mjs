@@ -32,8 +32,24 @@ test("renders a provider error when the assistant message has no content", () =>
   });
 
   assert.match(html, /role="alert"/);
-  assert.match(html, /Error: OpenAI API error \(403\)/);
+  assert.match(html, /rejected model &quot;gpt-test&quot; \(HTTP 403\)/);
+  assert.match(html, /Pick a current model/);
+  assert.match(html, /Upstream: OpenAI API error \(403\)/);
   assert.match(html, /&lt;html&gt;request forbidden&lt;\/html&gt;/);
+});
+
+test("keeps non-HTTP provider errors unchanged", () => {
+  const html = renderMessage({
+    role: "assistant",
+    provider: "openai",
+    model: "gpt-test",
+    content: [],
+    stopReason: "error",
+    errorMessage: "Connection closed",
+  });
+
+  assert.match(html, /Error: Connection closed/);
+  assert.doesNotMatch(html, /Pick a current model/);
 });
 
 test("renders partial assistant content before the provider error", () => {

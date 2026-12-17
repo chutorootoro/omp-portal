@@ -3,6 +3,7 @@ import { resolve } from "path";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
 import {
+  invalidateModelsCache,
   loadModelsWithCache,
   withModelRuntimeError,
   withSafeModelLoadFailure,
@@ -11,7 +12,7 @@ import {
 import { resolveVisibleModels, selectInitialModelScope } from "@/lib/model-scope";
 import { listModelRoles, readDefaultModelRole } from "@/lib/model-roles";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { getOmpRuntime, getSettingsForCwd } from "@/lib/omp-runtime";
+import { getOmpRuntime, getSettingsForCwd, refreshModelsIfStale } from "@/lib/omp-runtime";
 import { getSetting } from "@/lib/omp-settings";
 
 export const dynamic = "force-dynamic";
@@ -107,6 +108,10 @@ export async function GET(req: Request) {
   }
 
   try {
+    // `models.yml` can change from the CLI or an editor while the panel runs;
+    // reload the registry before serving the cached list so removed/added model
+    // IDs take effect without restarting the Next.js process.
+    if (await refreshModelsIfStale()) invalidateModelsCache();
     return Response.json(await loadModelsWithCache(cwd, () => loadModels(cwd)));
   } catch {
     return Response.json(withSafeModelLoadFailure(EMPTY_MODELS));

@@ -163,6 +163,7 @@ export interface AgentSessionLike {
     getAll: () => ModelLike[];
     getAvailable: () => ModelLike[];
     refresh: (strategy?: string) => Promise<unknown>;
+    refreshIfStale?: () => Promise<boolean>;
   };
   readonly sessionManager: SessionManager;
   readonly settings: Settings;

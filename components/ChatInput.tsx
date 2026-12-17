@@ -68,6 +68,10 @@ interface Props {
   modelNames?: Record<string, string>;
   modelList?: { id: string; name: string; provider: string; providerName?: string }[];
   modelError?: string | null;
+  /** The displayed model is absent from the current catalog. */
+  modelUnavailable?: { provider: string; modelId: string } | null;
+  /** Refresh the model list when the picker opens. */
+  onModelMenuOpen?: () => void;
   /** Diagnostics from resolving `enabledModels`, e.g. a pattern that matched nothing. */
   modelScopeWarnings?: string[];
   onModelChange?: (provider: string, modelId: string) => void;
@@ -411,6 +415,19 @@ export function ModelErrorBanner({ error }: { error?: string | null }) {
   return <ModelNoticeBanner tone="error" title="Model error" body={error} />;
 }
 
+/** Shown when the selected session model is no longer offered by its provider. */
+export function ModelUnavailableBanner({ model }: { model?: { provider: string; modelId: string } | null }) {
+  const { t } = useI18n();
+  if (!model) return null;
+  return (
+    <ModelNoticeBanner
+      tone="warning"
+      title={t("chat.modelUnavailableTitle")}
+      body={t("chat.modelUnavailable", { model: `${model.provider}/${model.modelId}` })}
+    />
+  );
+}
+
 /** Surfaces `enabledModels` patterns that matched nothing, so a typo is visible (#307). */
 export function ModelScopeWarningBanner({ warnings }: { warnings?: string[] }) {
   if (!warnings || warnings.length === 0) return null;
@@ -424,7 +441,7 @@ export function ModelScopeWarningBanner({ warnings }: { warnings?: string[] }) {
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelScopeWarnings, onModelChange,
+  onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelUnavailable, onModelMenuOpen, modelScopeWarnings, onModelChange,
   modelRoles, onRoleModelChange, modelSwitching,
   onCompact, onAbortCompaction, isCompacting, compactError, compactResult, toolPreset, onToolPresetChange,
   thinkingLevel, effectiveThinkingLevel, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
@@ -1491,6 +1508,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       />
       <div style={{ maxWidth: 820, margin: "0 auto" }}>
         <ModelErrorBanner error={modelError} />
+        <ModelUnavailableBanner model={modelUnavailable} />
         <ModelScopeWarningBanner warnings={modelScopeWarnings} />
         {/* Queued steering / follow-up messages (delivered by omp on upcoming turns) */}
         {((queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0)) > 0 && (
@@ -2228,8 +2246,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     onClick={(e) => {
                       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                       setModelDropdownRect({ top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width });
+                      setModelFilter("");
                       setModelDropdownOpen((open) => {
-                        if (open) setModelFilter("");
+                        if (!open) onModelMenuOpen?.();
                         return !open;
                       });
                     }}

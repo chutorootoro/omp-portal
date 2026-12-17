@@ -1,7 +1,6 @@
 import { getSetting } from "@/lib/omp-settings";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
 import {
-  applyResolvedSystemPromptInputs,
   createAgentSession,
   type CreateAgentSessionOptions,
   discoverSessionExtensionPaths,
@@ -21,6 +20,7 @@ import {
   RpcSubagentRegistry,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
 import { KeybindingsManager as TuiKeybindingsManager } from "@oh-my-pi/pi-coding-agent/config/keybindings/keybindings";
+import { resolveRoutedModelSelector } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { PLAIN_THEME } from "@oh-my-pi/pi-tui/theme/plain";
 import { randomUUID } from "crypto";
 import { existsSync, realpathSync, writeFileSync } from "fs";
@@ -32,7 +32,13 @@ import { cacheSessionPath, invalidateSessionListCache } from "./session-reader";
 import { untrustedProjectSessionOptions } from "./project-trust";
 import { resolveSessionSystemPrompts } from "./session-system-prompt";
 import { readDefaultModelRole } from "./model-roles";
-import { getOmpRuntime, getSettingsForCwd } from "./omp-runtime";
+import { getOmpRuntime, getSettingsForCwd, refreshModelRegistryIfStale } from "./omp-runtime";
+import {
+  extractUpstreamErrorDetails,
+  formatModelUnavailableError,
+  formatUpstreamModelError,
+  parseModelSelector,
+} from "./model-health";
 import { PRESET_FULL } from "./tool-presets";
 import { persistExplicitStartupPreferences } from "./startup-preferences";
 import type { SlashCommandInfo } from "./omp-types";
@@ -272,6 +278,8 @@ export class AgentSessionWrapper {
   private extensionStatuses = new Map<string, string>();
   private extensionWidgets = new Map<string, ExtensionWidgetItem>();
   private promptRunning = false;
+  private missingModel: { provider: string; modelId: string } | null = null;
+  private modelFallbackMessage: string | null = null;
   // Set while the handoff RPC is in flight so state polls and the running-set
   // stay honest during the long oneshot generation + session transition.
   private handoffRunning = false;
@@ -411,6 +419,82 @@ export class AgentSessionWrapper {
       || this.subagents.getSubagents().length > 0
     );
   }
+
+  setInitialModelState(state: {
+    missingModel?: { provider: string; modelId: string } | null;
+    modelFallbackMessage?: string | null;
+  }): void {
+    this.missingModel = state.missingModel ?? null;
+    this.modelFallbackMessage = state.modelFallbackMessage ?? null;
+  }
+
+  /** The stored/session model known to be absent from the current catalog, if any. */
+  getModelUnavailable(): { provider: string; modelId: string } | null {
+    return this.missingModel;
+  }
+
+  private async refreshModelCatalogIfStale(): Promise<boolean> {
+    const registry = this.inner.modelRegistry;
+    if (!registry || typeof registry.refreshIfStale !== "function") return false;
+    try {
+      const changed = (await registry.refreshIfStale()) === true;
+      if (changed) invalidateModelsCache();
+      return changed;
+    } catch (error) {
+      console.error(
+        "[omp-portal] failed to refresh model catalog:",
+        error instanceof Error ? error.message : String(error),
+      );
+      return false;
+    }
+  }
+
+  private formatUnavailableModelError(ref: { provider: string; modelId: string }): string {
+    let availableModels: Array<{ id: string; provider: string }> = [];
+    try {
+      availableModels = this.inner.modelRegistry.getAvailable();
+    } catch {
+      // Keep the message actionable even when the catalog cannot be listed.
+    }
+    let defaultModel: { provider: string; modelId: string } | undefined;
+    try {
+      defaultModel = readDefaultModelRole(this.inner.settings);
+    } catch {
+      // Minimal hosts (tests) may not provide settings.
+    }
+    return formatModelUnavailableError({
+      ...ref,
+      availableModels,
+      defaultModel: defaultModel ?? null,
+    });
+  }
+
+  private async refreshModelHealth(): Promise<void> {
+    const registry = this.inner.modelRegistry;
+    if (!registry) return;
+    await this.refreshModelCatalogIfStale();
+    if (this.missingModel) {
+      if (registry.find(this.missingModel.provider, this.missingModel.modelId)) {
+        this.missingModel = null;
+      } else {
+        return;
+      }
+    }
+    const active = this.inner.model;
+    if (active && !registry.find(active.provider, active.id)) {
+      this.missingModel = { provider: active.provider, modelId: active.id };
+    }
+  }
+
+  private async assertModelAvailableForPrompt(): Promise<void> {
+    await this.refreshModelHealth();
+    if (!this.missingModel) return;
+    console.error("[omp-portal] blocked prompt for unavailable model", {
+      provider: this.missingModel.provider,
+      modelId: this.missingModel.modelId,
+    });
+    throw new Error(this.formatUnavailableModelError(this.missingModel));
+  }
   bindToolUiContext(setter: (uiContext: ExtensionUiContextLike, hasUI: boolean) => void): void {
     setter(this.createExtensionUiContext(), true);
   }
@@ -428,6 +512,26 @@ export class AgentSessionWrapper {
       // SDK event members are closed interfaces; the browser stream treats them
       // as open records (omp 18.10's cache_warming_* events made that explicit).
       const event = sessionEvent as unknown as AgentEvent;
+      if (event.type === "message_end") {
+        const message = event.message as {
+          role?: string;
+          provider?: string;
+          model?: string;
+          stopReason?: string;
+          errorMessage?: string;
+        } | undefined;
+        if (message?.role === "assistant" && message.stopReason === "error") {
+          const raw = message.errorMessage ?? "";
+          const details = extractUpstreamErrorDetails(raw);
+          console.error("[omp-portal] provider request failed", {
+            provider: message.provider,
+            modelId: message.model,
+            status: details.status,
+            requestId: details.requestId,
+            error: raw,
+          });
+        }
+      }
       if (event.type === "agent_end") {
         invalidateSessionListCache();
       }
@@ -799,6 +903,7 @@ export class AgentSessionWrapper {
         if (this.inner.isBashRunning) {
           throw new Error("Cannot send a prompt while a shell command is running");
         }
+        await this.assertModelAvailableForPrompt();
         // A turn the operator asked for means the next continuation is wanted,
         // and supersedes one already scheduled.
         this.goalMode.onUserPrompt();
@@ -817,12 +922,26 @@ export class AgentSessionWrapper {
           if (!streamingBehavior) this.emit({ type: "prompt_done" });
           notifyRunningChange();
         }).catch((error) => {
+          const activeModel = this.inner.model;
+          const rawMessage = error instanceof Error ? error.message : String(error);
+          const errorMessage = formatUpstreamModelError(rawMessage, {
+            provider: activeModel?.provider,
+            modelId: activeModel?.id,
+          });
+          const details = extractUpstreamErrorDetails(rawMessage);
+          console.error("[omp-portal] prompt failed", {
+            provider: activeModel?.provider,
+            modelId: activeModel?.id,
+            status: details.status,
+            requestId: details.requestId,
+            error: rawMessage,
+          });
           this.promptRunning = false;
           this.resetIdleTimer();
           invalidateSessionListCache();
           this.emit({
             type: "prompt_error",
-            errorMessage: error instanceof Error ? error.message : String(error),
+            errorMessage,
           });
           if (!streamingBehavior) this.emit({ type: "prompt_done" });
           notifyRunningChange();
@@ -836,6 +955,7 @@ export class AgentSessionWrapper {
         return null;
 
       case "get_state": {
+        await this.refreshModelHealth();
         const model = this.inner.model;
         const contextUsage = this.inner.getContextUsage();
         return {
@@ -850,6 +970,8 @@ export class AgentSessionWrapper {
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
           autoRetryEnabled: this.inner.autoRetryEnabled,
           model: model ? { id: model.id, provider: model.provider } : undefined,
+          ...(this.missingModel ? { modelUnavailable: this.missingModel } : {}),
+          ...(this.modelFallbackMessage ? { modelFallbackMessage: this.modelFallbackMessage } : {}),
           messageCount: 0,
           pendingMessageCount: this.inner.queuedMessageCount,
           queuedMessages: {
@@ -887,25 +1009,31 @@ export class AgentSessionWrapper {
         // modelRegistry.find() takes (provider, modelId) as two arguments — passing a
         // pre-joined "provider/modelId" selector leaves modelId undefined and throws
         // inside the SDK before we ever get a chance to report "model not found".
+        await this.refreshModelCatalogIfStale();
         let model = this.inner.modelRegistry.find(provider, modelId);
         if (!model) {
           await this.inner.modelRegistry.refresh("offline");
           model = this.inner.modelRegistry.find(provider, modelId);
         }
-        if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+        if (!model) throw new Error(this.formatUnavailableModelError({ provider, modelId }));
         // omp records the role a model change came from, so the transcript and
         // the `/model` carousel agree on which role is currently driving.
         await this.inner.setModel(model, role);
+        this.missingModel = null;
+        this.modelFallbackMessage = null;
         invalidateModelsCache();
         invalidateSessionListCache();
         return { id: model.id, provider: model.provider, ...(role ? { role } : {}) };
       }
 
       case "set_role_model": {
+        await this.refreshModelCatalogIfStale();
         const role = command.role as string;
         const model = this.inner.resolveRoleModel(role);
         if (!model) throw new Error(`No model configured for role "${role}"`);
         await this.inner.setModel(model, role);
+        this.missingModel = null;
+        this.modelFallbackMessage = null;
         invalidateModelsCache();
         invalidateSessionListCache();
         return { id: model.id, provider: model.provider, role };
@@ -1050,12 +1178,14 @@ export class AgentSessionWrapper {
       }
 
       case "steer": {
+        await this.assertModelAvailableForPrompt();
         const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
         return null;
       }
 
       case "follow_up": {
+        await this.assertModelAvailableForPrompt();
         const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
         return null;
@@ -1858,9 +1988,18 @@ export async function startRpcSession(
       const systemPrompts = await resolveSessionSystemPrompts(sessionCwd);
 
       const { modelRegistry } = runtime;
+      if (await refreshModelRegistryIfStale(modelRegistry)) invalidateModelsCache();
       const scope = await resolveVisibleModels(modelRegistry, getSetting<string[]>(settings, "enabledModels"), settings);
       const defaultRole = readDefaultModelRole(settings);
-      const hasExistingMessages = sessionManager.buildSessionContext().messages.length > 0;
+      const existingContext = sessionManager.buildSessionContext();
+      const hasExistingMessages = existingContext.messages.length > 0;
+      const storedSelector = hasExistingMessages && !options.initialModel
+        ? existingContext.models?.default
+        : undefined;
+      const storedModel = storedSelector ? parseModelSelector(storedSelector) : undefined;
+      const missingStoredModel = storedModel && storedSelector && !resolveRoutedModelSelector(modelRegistry, storedSelector)
+        ? storedModel
+        : undefined;
       const initial = hasExistingMessages
         ? { scopedModels: [...scope.scopedModels], model: undefined, thinkingLevel: undefined }
         : selectInitialModelScope(scope, {
@@ -1881,10 +2020,12 @@ export async function startRpcSession(
         ...(toolsOption !== undefined ? { toolNames: toolsOption, restrictToolNames: true } : {}),
         ...(untrusted ?? {}),
       };
-      // omp's own applier, so a prompt file goes through the same templates the
-      // CLI renders it with instead of overwriting the whole system prompt.
-      applyResolvedSystemPromptInputs(sessionOptions, systemPrompts.systemPrompt, systemPrompts.appendPrompt);
-      const { session: inner, eventBus, setToolUIContext } = await createAgentSession(sessionOptions);
+      // Prompt files stay separate from the full `systemPrompt` override so they
+      // render through the same templates the CLI uses (omp 19.7.1 removed the
+      // exported applyResolvedSystemPromptInputs helper).
+      if (systemPrompts.systemPrompt !== undefined) sessionOptions.customSystemPrompt = systemPrompts.systemPrompt;
+      if (systemPrompts.appendPrompt) sessionOptions.appendSystemPrompt = systemPrompts.appendPrompt;
+      const { session: inner, eventBus, setToolUIContext, modelFallbackMessage } = await createAgentSession(sessionOptions);
 
       const persistedPreferences = await persistExplicitStartupPreferences(
         runtime.settings,
@@ -1912,6 +2053,10 @@ export async function startRpcSession(
       }
 
       const wrapper = new AgentSessionWrapper(session, eventBus);
+      wrapper.setInitialModelState({
+        missingModel: missingStoredModel ?? null,
+        modelFallbackMessage: modelFallbackMessage ?? null,
+      });
       wrapper.bindToolUiContext(
         setToolUIContext as unknown as (uiContext: ExtensionUiContextLike, hasUI: boolean) => void,
       );

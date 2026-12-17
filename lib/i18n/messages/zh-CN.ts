@@ -271,6 +271,8 @@ export const zhCNLocale: LocalePlugin = {
     "chat.attachFile": "附加文件",
     "chat.filterModels": "筛选模型…",
     "chat.noMatchingModels": "没有匹配的模型",
+    "chat.modelUnavailableTitle": "模型不可用",
+    "chat.modelUnavailable": "模型 {model} 已不可用。请从模型菜单中选择当前可用的模型。",
     "chat.modelRoles": "角色",
     "chat.allModels": "全部模型",
     "roles.title": "模型角色",

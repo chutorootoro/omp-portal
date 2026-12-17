@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { resolveRoutedModelSelector } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import {
   resolveSessionPath,
   resolveSessionIdByPath,
@@ -14,6 +15,8 @@ import {
 import { sessionPathKey } from "@/lib/session-path";
 import { setSessionArchived } from "@/lib/session-archive";
 import { getRpcSession } from "@/lib/rpc-manager";
+import { getOmpRuntime, refreshModelsIfStale } from "@/lib/omp-runtime";
+import { invalidateModelsCache } from "@/lib/models-cache";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { projectTreeForResponse } from "@/lib/project-tree";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
@@ -47,6 +50,28 @@ export async function GET(
     // A runtime fallback can differ from the last persisted model selector.
     if (liveRpc?.inner.model) {
       context.model = { provider: liveRpc.inner.model.provider, modelId: liveRpc.inner.model.id };
+    }
+    const storedModelUnavailable = liveRpc?.getModelUnavailable?.() ?? null;
+    if (storedModelUnavailable) {
+      context.model = storedModelUnavailable;
+    }
+    let modelAvailable: boolean | undefined;
+    if (context.model) {
+      if (storedModelUnavailable) {
+        modelAvailable = false;
+      } else {
+        try {
+          if (await refreshModelsIfStale()) invalidateModelsCache();
+          const { modelRegistry } = await getOmpRuntime();
+          const model = context.model;
+          modelAvailable = Boolean(
+            modelRegistry.find(model.provider, model.modelId)
+            ?? resolveRoutedModelSelector(modelRegistry, `${model.provider}/${model.modelId}`),
+          );
+        } catch {
+          // Availability is best-effort; prompt validation checks again before sending.
+        }
+      }
     }
     const contextUsage = await getHistoricalContextUsage(entries, leafId);
     const totalActiveMs = computeSessionTotalActiveMs(entries);
@@ -83,6 +108,7 @@ export async function GET(
       leafId,
       tree,
       context,
+      ...(modelAvailable !== undefined ? { modelAvailable } : {}),
       totalActiveMs,
       ...(contextUsage ? { contextUsage } : {}),
     });

@@ -1,4 +1,5 @@
 import type { AssistantContentBlock, AssistantMessage, ThinkingContent, ToolCallContent } from "./types";
+import { formatUpstreamModelError } from "./model-health";
 
 export interface DisplayOptions {
   isStreaming?: boolean;
@@ -28,7 +29,8 @@ export function getAssistantErrorMessage(
   options: DisplayOptions = {},
 ): string | null {
   if (options.isStreaming || message.stopReason !== "error") return null;
-  return message.errorMessage?.trim() || "Unknown provider error";
+  const raw = message.errorMessage?.trim() || "Unknown provider error";
+  return formatUpstreamModelError(raw, { provider: message.provider, modelId: message.model });
 }
 
 function isFinalAnswerBlock(block: AssistantContentBlock): boolean {

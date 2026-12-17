@@ -61,6 +61,31 @@ export async function getSettingsForCwd(cwd: string | undefined): Promise<Settin
   return settings.cloneForCwd(cwd);
 }
 
+/**
+ * Reload `models.yml` when the registry's loaded copy is stale. Returns true
+ * when the catalog changed, so callers can drop derived caches.
+ */
+export async function refreshModelRegistryIfStale(registry: {
+  refreshIfStale?: () => Promise<boolean>;
+  refresh: (strategy?: "offline") => Promise<unknown>;
+}): Promise<boolean> {
+  try {
+    if (typeof registry.refreshIfStale === "function") {
+      return (await registry.refreshIfStale()) === true;
+    }
+    await registry.refresh("offline");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Refresh the shared runtime's model catalog if `models.yml` changed. */
+export async function refreshModelsIfStale(): Promise<boolean> {
+  const { modelRegistry } = await getOmpRuntime();
+  return refreshModelRegistryIfStale(modelRegistry);
+}
+
 /** Drop the cached runtime so the next request rebuilds it (config/auth edits). */
 export function invalidateOmpRuntime(): void {
   globalThis.__ompRuntimePromise = undefined;

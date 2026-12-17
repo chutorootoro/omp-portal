@@ -8,7 +8,7 @@ const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
   tsconfigPaths: true,
 });
-const { ChatInput, ModelErrorBanner, ModelScopeWarningBanner, canRestoreUserMessage, filterModelOptions, getUserMessageText, getUserMessageDraftImages } = await jiti.import("./ChatInput.tsx");
+const { ChatInput, ModelErrorBanner, ModelUnavailableBanner, ModelScopeWarningBanner, canRestoreUserMessage, filterModelOptions, getUserMessageText, getUserMessageDraftImages } = await jiti.import("./ChatInput.tsx");
 const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("../lib/draft-store.ts");
 const { I18nProvider } = await jiti.import("../hooks/useI18n.tsx");
 
@@ -26,6 +26,29 @@ test("renders the upstream model error", () => {
 
 test("does not render an empty model error", () => {
   assert.equal(renderToStaticMarkup(React.createElement(ModelErrorBanner, { error: null })), "");
+});
+
+test("renders the unavailable-model banner", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ModelUnavailableBanner, {
+        model: { provider: "tokenrouter", modelId: "deepseek/deepseek-v4.1-flash-1017-free" },
+      }),
+    ),
+  );
+
+  assert.match(html, /role="alert"/);
+  assert.match(html, /Model unavailable/);
+  assert.match(html, /tokenrouter\/deepseek\/deepseek-v4\.1-flash-1017-free/);
+  assert.match(html, /Pick a current model/);
+  assert.equal(
+    renderToStaticMarkup(
+      React.createElement(I18nProvider, null, React.createElement(ModelUnavailableBanner, { model: null })),
+    ),
+    "",
+  );
 });
 
 test("renders enabledModels scope warnings", () => {
