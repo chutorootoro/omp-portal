@@ -158,13 +158,14 @@ hooks/
   nothing.
 
 ### omp SDK 19.4 (omp 19) migration
-The panel tracks omp's SDK (`@oh-my-pi/*` ~19.7.0; Bun >=1.4.4). Breaking changes that shaped this code:
+The panel tracks omp's SDK (`@oh-my-pi/*` ~19.7.1; Bun >=1.4.4). Breaking changes that shaped this code:
 - `AgentSession.handoff()` was removed: `/handoff` calls `compact(focus, { mode: "handoff" })` (`lib/rpc-manager.ts`).
 - omp 19.2 moved the old TUI: keybindings live in `@oh-my-pi/pi-coding-agent/config/keybindings/*`, theme helpers in `.../ui/theme/service`, settings metadata in `.../config/settings-defs`; `@oh-my-pi/pi-tui` is the JSX host. The browser supplies the colorless `PLAIN_THEME` plus text helpers, never ANSI.
 - omp 19.3 narrowed prompt discovery to `.omp` plus the agent directory; `lib/session-system-prompt.ts` delegates to the SDK and adds no roots.
 - Spilled tool output is `local://<name>` under `<session-file-without-.jsonl>/local/`. `/api/files?...&local=<name>&sessionId=<id>` resolves it through `lib/session-local-files.ts`; chat markdown turns the URI into a file tab.
 - Self-update builds cap static workers with `OMP_BUILD_WORKERS` (the update command defaults to 2): four workers can OOM-kill the panel on a 2 GB host.
 - omp 19.7 removed `provider.appendOnlyContext` and added the opt-in `ThinkingLevel.Persistent`; the thinking selectors in `ChatInput.tsx` and `lib/model-role-selection.ts` include `persistent` and filter it by the model's supported efforts.
+- omp 19.7.1 removed the exported `applyResolvedSystemPromptInputs` helper; `startRpcSession` assigns `customSystemPrompt`/`appendSystemPrompt` directly so prompt files still render through omp's templates.
 
 ### One runtime, many requests (`lib/omp-runtime.ts`)
 omp's CLI builds `Settings` + `AuthStorage` + `ModelRegistry` once per process.
@@ -242,9 +243,9 @@ See `docs/project-trust.md`.
 `customSystemPrompt` / `appendSystemPrompt`. `startRpcSession()` builds its own
 options, so `lib/session-system-prompt.ts` does the same for the browser: omp's
 `findConfigFile` (never a hand-rolled lookup) project-first then user-level,
-`resolvePromptInput` to read it, and omp's `applyResolvedSystemPromptInputs` to
-set the fields — so the text goes through the same templates the CLI renders it
-with. Every lookup is bound to the session's cwd, because the CLI's default
+`resolvePromptInput` to read it, and assigns `customSystemPrompt` /
+`appendSystemPrompt` on the session options — so the text goes through the same
+templates the CLI renders it with. Every lookup is bound to the session's cwd, because the CLI's default
 (`getProjectDir()`) is the server's own directory here, not the project's.
 Project-local prompt files load for untrusted projects too: they are data, like
 skills and rules (`docs/project-trust.md`).
