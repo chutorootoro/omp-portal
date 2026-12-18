@@ -44,6 +44,7 @@
     "typecheck": "bun scripts/check.mjs typecheck",
     "test": "bun test",
     "release": "npm version patch --no-git-tag-version && npm run build && npm publish --access public",
+    "package:update-artifact": "bun scripts/package-update-artifact.mjs",
     "desktop:build": "bun scripts/sync-version.mjs && bun scripts/stage-desktop.mjs && bun scripts/build-desktop.mjs",
     "desktop:dev": "tauri dev",
     "desktop:fetch-bun": "bun scripts/fetch-bun.mjs",

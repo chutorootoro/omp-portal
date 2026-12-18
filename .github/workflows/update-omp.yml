@@ -295,6 +295,13 @@ jobs:
             --notes "Updated oh-my-pi to v${OMP_VERSION}."
           echo "created=true" >> "$GITHUB_OUTPUT"
 
+      - name: Build server update artifact for the release
+        if: steps.github_release.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ steps.metadata.outputs.package_version }}
+        run: gh workflow run publish-server-artifact.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG" -f tag="$RELEASE_TAG"
+
       - name: Start npm publish for the release tag
         if: steps.github_release.outputs.created == 'true'
         env:

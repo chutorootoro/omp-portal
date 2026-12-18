@@ -17,6 +17,8 @@
 /.next/
 /.next-update/
 /.next-previous/
+/.release-artifact/
+/release-artifacts/
 /out/
 
 # production

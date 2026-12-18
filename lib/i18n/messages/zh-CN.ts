@@ -23,7 +23,7 @@ export const zhCNLocale: LocalePlugin = {
     "updates.inProgress": "已有更新正在进行，请等待完成。",
     "updates.installed": "已安装 omp-portal {version}。重启 omp-portal 以完成更新。",
     "updates.reloading": "已安装 omp-portal {version}。面板重启后将自动重新加载…",
-    "updates.manual": "运行以下任一命令更新 omp-portal：",
+    "updates.manual": "手动下载更新文件：",
     "updates.copyCommand": "复制命令",
     "updates.commandCopied": "命令已复制",
     "updates.copyFailed": "无法复制命令",

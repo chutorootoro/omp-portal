@@ -1,11 +1,26 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { getSafeNpxEnv, redactNpxOutput } from "@/lib/npx";
 import type {
   OmpWebInstallPlan,
   OmpWebPackageInfo,
+  OmpWebReleaseAsset,
   OmpWebReleaseInfo,
   OmpWebUpdateResponse,
 } from "@/lib/api-types";
@@ -17,33 +32,17 @@ export const OMP_PORTAL_GITHUB_RELEASE_API_URL = `https://api.github.com/repos/$
 /** New releases must become visible without a server restart. */
 const RELEASE_CACHE_SECONDS = 60;
 const REQUEST_TIMEOUT_MS = 12_000;
-const GIT_TIMEOUT_MS = 120_000;
-const BUILD_TIMEOUT_MS = 1_800_000;
-const TYPECHECK_TIMEOUT_MS = 300_000;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+const CHECKSUM_TIMEOUT_MS = 30_000;
+const EXTRACT_TIMEOUT_MS = 5 * 60_000;
 const MAX_CHANGELOG_LENGTH = 40_000;
-/** Small hosts build reliably with one static worker and a bounded heap. */
-const DEFAULT_BUILD_WORKERS = 1;
-const DEFAULT_BUILD_HEAP_MB = 768;
-/**
- * A cold `tsc` after `bun install` peaks around 730 MB RSS and exceeds
- * `check.mjs`'s 512 MB default; 1024 MB leaves headroom without touching build.
- */
-const DEFAULT_TYPECHECK_HEAP_MB = 1024;
-/** Covers a cold typecheck (~730 MB RSS) plus headroom; below this, refuse. */
-const DEFAULT_MIN_FREE_MB = 1024;
-const DEFAULT_BUILD_MEMORY_MB = 1400;
-const DEFAULT_BUILD_SWAP_MB = 2048;
-/**
- * Updates are compiled into a sibling distDir and swapped in only after the
- * build succeeds, so a 5-minute build never pulls the live `.next` apart
- * underneath the running server.
- */
+/** The downloaded artifact is unpacked here before it replaces `.next`. */
 const STAGING_DIST_DIR = ".next-update";
+/** Previous payload entries live here until every replacement succeeds. */
 const PREVIOUS_DIST_DIR = ".next-previous";
 const execFileAsync = promisify(execFile);
 
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
-type UpdateManager = OmpWebInstallPlan["manager"];
 
 interface ParsedVersion {
   major: number;
@@ -52,26 +51,35 @@ interface ParsedVersion {
   prerelease: string[] | null;
 }
 
+interface GitHubReleaseAssetPayload {
+  name?: unknown;
+  browser_download_url?: unknown;
+  size?: unknown;
+  digest?: unknown;
+}
+
 interface GitHubReleasePayload {
   tag_name?: unknown;
   name?: unknown;
   body?: unknown;
   html_url?: unknown;
   published_at?: unknown;
+  assets?: unknown;
 }
 
 interface UpdateStatusOptions {
   currentAppVersion?: string;
   fetcher?: Fetcher;
   env?: NodeJS.ProcessEnv;
-  runtime?: "bun" | "node";
-  repoDir?: string;
+  platform?: string;
 }
 
 interface InstallOptions {
-  manager: UpdateManager;
+  release?: OmpWebReleaseInfo;
   repoDir?: string;
   env?: NodeJS.ProcessEnv;
+  fetcher?: Fetcher;
+  platform?: string;
 }
 
 interface OmpUpdateInstallState {
@@ -83,7 +91,7 @@ declare global {
   var __ompUpdateInstall: OmpUpdateInstallState | undefined;
 }
 
-/** A second POST must not start another build on top of a running install. */
+/** A second POST must not start another install on top of a running one. */
 export class OmpUpdateInProgressError extends Error {
   readonly code = "omp-update-in-progress";
 
@@ -93,71 +101,22 @@ export class OmpUpdateInProgressError extends Error {
   }
 }
 
+/** The downloaded artifact failed its SHA-256 check and was never applied. */
+export class OmpUpdateChecksumError extends Error {
+  readonly code = "omp-update-checksum";
+
+  constructor(message = "The downloaded update failed checksum verification") {
+    super(message);
+    this.name = "OmpUpdateChecksumError";
+  }
+}
+
 export function isOmpWebUpdateInstalling(): boolean {
   return globalThis.__ompUpdateInstall !== undefined;
 }
 
 export function getOmpWebUpdateInstallStartedAt(): string | null {
   return globalThis.__ompUpdateInstall?.startedAt ?? null;
-}
-
-export interface UpdateMemorySnapshot {
-  availableBytes: number;
-  swapFreeBytes: number;
-}
-
-export function parseUpdateMemory(text: string): UpdateMemorySnapshot | null {
-  const available = /^MemAvailable:\s+(\d+)\s+kB/m.exec(text);
-  if (!available) return null;
-  const swap = /^SwapFree:\s+(\d+)\s+kB/m.exec(text);
-  return {
-    availableBytes: Number(available[1]) * 1024,
-    swapFreeBytes: swap ? Number(swap[1]) * 1024 : 0,
-  };
-}
-
-function readUpdateMemorySnapshot(): UpdateMemorySnapshot | null {
-  if (process.platform !== "linux") return null;
-  try {
-    return parseUpdateMemory(readFileSync("/proc/meminfo", "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-export function requiredBuildMemoryMb(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.OMP_UPDATE_MIN_FREE_MB;
-  if (raw !== undefined) {
-    const value = Number(raw);
-    if (Number.isFinite(value) && value >= 0) return value;
-  }
-  return DEFAULT_MIN_FREE_MB;
-}
-
-/** Refuse a build that would contend with the serving panel for the last bytes. */
-export class OmpUpdateInsufficientMemoryError extends Error {
-  readonly code = "omp-update-low-memory";
-
-  constructor(
-    readonly availableMb: number,
-    readonly requiredMb: number,
-  ) {
-    super(
-      `Not enough free memory to build the update: ${availableMb} MB available, ${requiredMb} MB required. ` +
-      "Restart omp-portal or free memory, then retry. Set OMP_UPDATE_MIN_FREE_MB=0 to override.",
-    );
-    this.name = "OmpUpdateInsufficientMemoryError";
-  }
-}
-
-export function assertUpdateMemoryAvailable(
-  snapshot: UpdateMemorySnapshot | null,
-  env: NodeJS.ProcessEnv = process.env,
-): void {
-  const requiredMb = requiredBuildMemoryMb(env);
-  if (requiredMb <= 0 || !snapshot) return;
-  const availableMb = Math.floor(snapshot.availableBytes / (1024 * 1024));
-  if (availableMb < requiredMb) throw new OmpUpdateInsufficientMemoryError(availableMb, requiredMb);
 }
 
 export interface OmpWebUpdateInstallResult {
@@ -232,6 +191,24 @@ function isNewerVersion(latest: string | null, current: string | null): boolean 
   return Boolean(latest && current && compareVersions(latest, current) > 0);
 }
 
+function releaseAssetsFromPayload(payload: GitHubReleasePayload): OmpWebReleaseAsset[] {
+  if (!Array.isArray(payload.assets)) return [];
+  const assets: OmpWebReleaseAsset[] = [];
+  for (const raw of payload.assets as GitHubReleaseAssetPayload[]) {
+    if (!raw || typeof raw !== "object") continue;
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    const url = typeof raw.browser_download_url === "string" ? raw.browser_download_url.trim() : "";
+    if (!name || !url) continue;
+    assets.push({
+      name,
+      url,
+      ...(typeof raw.size === "number" ? { size: raw.size } : {}),
+      ...(typeof raw.digest === "string" && raw.digest.trim() ? { digest: raw.digest.trim() } : {}),
+    });
+  }
+  return assets;
+}
+
 function releaseFromPayload(payload: GitHubReleasePayload): OmpWebReleaseInfo {
   const version = canonicalVersion(payload.tag_name);
   if (!version) throw new Error("The omp-portal release did not contain a valid version tag");
@@ -251,6 +228,7 @@ function releaseFromPayload(payload: GitHubReleasePayload): OmpWebReleaseInfo {
     body,
     htmlUrl,
     publishedAt: typeof payload.published_at === "string" ? payload.published_at : null,
+    assets: releaseAssetsFromPayload(payload),
   };
 }
 
@@ -263,6 +241,162 @@ function releaseFromPackage(version: string): OmpWebReleaseInfo {
     body: "",
     htmlUrl: `https://github.com/${OMP_PORTAL_REPOSITORY}/releases/tag/${encodeURIComponent(tagName)}`,
     publishedAt: null,
+    assets: [],
+  };
+}
+
+/** Platform key used in release asset names: `<platform>-<arch>` (e.g. `linux-x64`). */
+export function platformKey(platform = process.platform, arch = process.arch): string {
+  return `${platform}-${arch}`;
+}
+
+export interface SelectedReleaseAssets {
+  artifact?: OmpWebReleaseAsset;
+  checksum?: OmpWebReleaseAsset;
+  /** SHA-256 published in the release asset metadata, when GitHub provides it. */
+  digestSha256?: string;
+}
+
+/**
+ * Pick the server artifact for this host. Platform-specific artifacts win over
+ * the generic one so native under Node/Bun packages match the machine; the
+ * checksum asset is the matching `.sha256` file (or the release asset digest).
+ */
+export function selectReleaseAssets(
+  assets: readonly OmpWebReleaseAsset[],
+  version: string,
+  platform = platformKey(),
+): SelectedReleaseAssets {
+  const exactNames = [
+    `omp-portal-${version}-${platform}.tar.gz`,
+    `omp-portal-v${version}-${platform}.tar.gz`,
+    `omp-portal-${version}.tar.gz`,
+    `omp-portal-v${version}.tar.gz`,
+  ];
+  const byName = new Map(assets.map((asset) => [asset.name, asset]));
+  let artifact: OmpWebReleaseAsset | undefined;
+  for (const name of exactNames) {
+    const candidate = byName.get(name);
+    if (candidate) {
+      artifact = candidate;
+      break;
+    }
+  }
+  if (!artifact) {
+    const versionLower = version.toLowerCase();
+    const platformLower = platform.toLowerCase();
+    artifact = assets.find((asset) => {
+      const name = asset.name.toLowerCase();
+      if (!name.startsWith("omp-portal") || !name.endsWith(".tar.gz")) return false;
+      if (!name.includes(`-${versionLower}`) && !name.includes(`v${versionLower}`)) return false;
+      return name.includes(platformLower) || !/-(linux|darwin|win32|freebsd)-/.test(name);
+    });
+  }
+  if (!artifact) return {};
+
+  const checksum = byName.get(`${artifact.name}.sha256`)
+    ?? byName.get(`${artifact.name}.sha256sum`);
+  const digest = artifact.digest?.match(/^sha256:([0-9a-fA-F]{64})$/i)?.[1]?.toLowerCase();
+  return {
+    artifact,
+    ...(checksum ? { checksum } : {}),
+    ...(digest ? { digestSha256: digest } : {}),
+  };
+}
+
+/** Parse a `sha256sum`-style checksum file, preferring the line naming `filename`. */
+export function parseChecksum(text: string, filename?: string): string | null {
+  let fallback: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const named = /^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$/.exec(trimmed);
+    if (named) {
+      const hash = named[1].toLowerCase();
+      const name = named[2].replace(/^\.\//, "");
+      if (!filename || name === filename || name.endsWith(`/${filename}`)) return hash;
+      fallback ??= hash;
+      continue;
+    }
+    const bare = /^([0-9a-fA-F]{64})$/.exec(trimmed);
+    if (bare) fallback ??= bare[1].toLowerCase();
+  }
+  return fallback;
+}
+
+function shellQuote(value: string): string {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function manualUpdateCommands(
+  asset: OmpWebReleaseAsset | undefined,
+  checksum: OmpWebReleaseAsset | undefined,
+  version: string,
+): { command: string; alternateCommand: string } {
+  const tagName = `v${version}`;
+  if (!asset) {
+    return {
+      command: `gh release download ${tagName} --repo ${OMP_PORTAL_REPOSITORY}`,
+      alternateCommand: `https://github.com/${OMP_PORTAL_REPOSITORY}/releases/tag/${tagName}`,
+    };
+  }
+  const checksumName = `${asset.name}.sha256`;
+  if (!checksum) {
+    return {
+      command: `curl -fsSL ${shellQuote(asset.url)} -o ${shellQuote(asset.name)}`,
+      alternateCommand: `gh release download ${tagName} --repo ${OMP_PORTAL_REPOSITORY} -p ${shellQuote(asset.name)}`,
+    };
+  }
+  return {
+    command: `curl -fsSL ${shellQuote(asset.url)} -o ${shellQuote(asset.name)} && curl -fsSL ${shellQuote(checksum.url)} -o ${shellQuote(checksumName)}`,
+    alternateCommand: `gh release download ${tagName} --repo ${OMP_PORTAL_REPOSITORY} -p ${shellQuote(asset.name)} -p ${shellQuote(checksum.name)}`,
+  };
+}
+
+export function buildInstallPlan({
+  currentAppVersion,
+  latestVersion,
+  assets = [],
+  env = process.env,
+  platform = platformKey(),
+}: {
+  currentAppVersion: string | null;
+  latestVersion: string | null;
+  assets?: readonly OmpWebReleaseAsset[];
+  env?: NodeJS.ProcessEnv;
+  platform?: string;
+}): OmpWebInstallPlan {
+  const updateAvailable = Boolean(latestVersion && isNewerVersion(latestVersion, currentAppVersion));
+  const selected = latestVersion ? selectReleaseAssets(assets, latestVersion, platform) : {};
+  const { command, alternateCommand } = manualUpdateCommands(
+    selected.artifact,
+    selected.checksum,
+    latestVersion ?? "latest",
+  );
+  const checksumAvailable = Boolean(selected.checksum || selected.digestSha256);
+
+  let reason: OmpWebInstallPlan["reason"];
+  if (env.OMP_WEB_DISABLE_SELF_UPDATE === "1") reason = "disabled";
+  else if (!latestVersion) reason = "update-source-unavailable";
+  else if (!currentAppVersion) reason = "current-version-unknown";
+  else if (updateAvailable && !selected.artifact) reason = "asset-unavailable";
+  else if (updateAvailable && !checksumAvailable) reason = "checksum-unavailable";
+
+  const canInstall = updateAvailable
+    && env.OMP_WEB_DISABLE_SELF_UPDATE !== "1"
+    && reason === undefined;
+
+  return {
+    canInstall,
+    manager: "artifact",
+    command,
+    alternateCommand,
+    packageVersion: latestVersion ?? undefined,
+    ...(selected.artifact ? { assetName: selected.artifact.name, assetUrl: selected.artifact.url } : {}),
+    ...(selected.checksum ? { checksumUrl: selected.checksum.url } : {}),
+    ...(selected.digestSha256 ? { sha256: selected.digestSha256 } : {}),
+    reason,
+    restartRequired: true,
   };
 }
 
@@ -287,110 +421,42 @@ async function fetchJson(url: string, fetcher: Fetcher): Promise<unknown> {
   }
 }
 
-function shellQuote(value: string): string {
-  return /^[A-Za-z0-9_./:-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-function selectManager(env: NodeJS.ProcessEnv, runtime: "bun" | "node", repoDir: string): UpdateManager {
-  const explicit = env.OMP_PORTAL_UPDATE_MODE ?? env.OMP_WEB_UPDATE_MANAGER;
-  if (explicit === "git" || explicit === "npm" || explicit === "bun") return explicit;
-  // A source checkout updates in place: no registry or global install involved.
-  if (existsSync(join(repoDir, ".git"))) return "git";
-  if (env.npm_config_user_agent?.toLowerCase().includes("npm")) return "npm";
-  return runtime === "node" ? "npm" : "bun";
-}
-
-export function commandForManager(
-  manager: UpdateManager,
-  repoDir: string,
-): { executable: string; args: string[]; command: string } {
-  if (manager === "git") {
-    const dir = shellQuote(repoDir);
-    return {
-      executable: "git",
-      args: ["-C", repoDir, "merge", "--ff-only", "origin/main"],
-      command: `git -C ${dir} fetch origin main && git -C ${dir} merge --ff-only origin/main && bun install --frozen-lockfile && bun run build`,
-    };
+async function fetchRelease(
+  fetcher: Fetcher,
+  fallbackVersion?: string,
+): Promise<{ release: OmpWebReleaseInfo; version: string | null }> {
+  try {
+    const payload = await fetchJson(OMP_PORTAL_GITHUB_RELEASE_API_URL, fetcher) as GitHubReleasePayload;
+    const release = releaseFromPayload(payload);
+    return { release, version: release.version };
+  } catch (error) {
+    // A repository without releases answers 404; that simply means there is
+    // nothing newer to install yet. Real outages should stay visible.
+    if (
+      error instanceof UpdateSourceError
+      && error.status === 404
+      && fallbackVersion
+      && fallbackVersion !== "unknown"
+    ) {
+      const release = releaseFromPackage(fallbackVersion);
+      return { release, version: null };
+    }
+    throw error;
   }
-  if (manager === "npm") {
-    const executable = process.platform === "win32" ? "npm.cmd" : "npm";
-    const args = ["install", "--global", `${OMP_PORTAL_PACKAGE}@latest`, "--no-audit", "--no-fund"];
-    return { executable, args, command: `npm install --global ${OMP_PORTAL_PACKAGE}@latest` };
-  }
-  const executable = process.platform === "win32" ? "bun.exe" : "bun";
-  const args = ["add", "--global", `${OMP_PORTAL_PACKAGE}@latest`];
-  return { executable, args, command: `bun add --global ${OMP_PORTAL_PACKAGE}@latest` };
-}
-
-export function buildInstallPlan({
-  currentAppVersion,
-  latestVersion,
-  env = process.env,
-  runtime = "bun",
-  repoDir = env.OMP_PORTAL_REPO_DIR ?? process.cwd(),
-}: {
-  currentAppVersion: string | null;
-  latestVersion: string | null;
-  env?: NodeJS.ProcessEnv;
-  runtime?: "bun" | "node";
-  repoDir?: string;
-}): OmpWebInstallPlan {
-  const manager = selectManager(env, runtime, repoDir);
-  const command = commandForManager(manager, repoDir);
-  const alternate = commandForManager(manager === "git" ? "bun" : manager === "bun" ? "npm" : "bun", repoDir);
-  const updateAvailable = Boolean(
-    latestVersion
-    && isNewerVersion(latestVersion, currentAppVersion),
-  );
-
-  let reason: OmpWebInstallPlan["reason"];
-  if (env.OMP_WEB_DISABLE_SELF_UPDATE === "1") reason = "disabled";
-  else if (!latestVersion) reason = "update-source-unavailable";
-  else if (!currentAppVersion) reason = "current-version-unknown";
-  else if (manager === "git" && !existsSync(join(repoDir, ".git"))) reason = "repository-unavailable";
-
-  const canInstall = updateAvailable
-    && env.OMP_WEB_DISABLE_SELF_UPDATE !== "1"
-    && reason === undefined;
-
-  return {
-    canInstall,
-    manager,
-    command: command.command,
-    alternateCommand: alternate.command,
-    packageVersion: latestVersion ?? undefined,
-    reason,
-    restartRequired: true,
-  };
 }
 
 export async function getOmpWebUpdateStatus(options: UpdateStatusOptions = {}): Promise<OmpWebUpdateResponse> {
   const fetcher = options.fetcher ?? fetch;
   const env = options.env ?? process.env;
-  const repoDir = options.repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd();
   const currentAppVersion = canonicalVersion(options.currentAppVersion ?? process.env.NEXT_PUBLIC_APP_VERSION) ?? "unknown";
-
-  let latestRelease: OmpWebReleaseInfo;
-  let latestVersion: string | null = null;
-  try {
-    const releasePayload = await fetchJson(OMP_PORTAL_GITHUB_RELEASE_API_URL, fetcher) as GitHubReleasePayload;
-    latestRelease = releaseFromPayload(releasePayload);
-    latestVersion = latestRelease.version;
-  } catch (error) {
-    // A repository without releases answers 404; that simply means there is
-    // nothing newer to install yet. Real outages should stay visible.
-    if (!(error instanceof UpdateSourceError && error.status === 404) || currentAppVersion === "unknown") {
-      throw error;
-    }
-    latestRelease = releaseFromPackage(currentAppVersion);
-  }
+  const { release: latestRelease, version: latestVersion } = await fetchRelease(fetcher, currentAppVersion);
 
   const install = buildInstallPlan({
     currentAppVersion,
     latestVersion,
+    assets: latestRelease.assets,
     env,
-    runtime: options.runtime,
-    repoDir,
+    platform: options.platform,
   });
   const updateAvailable = isNewerVersion(latestVersion, currentAppVersion);
   const availability: OmpWebUpdateResponse["availability"] = !updateAvailable
@@ -412,143 +478,153 @@ export async function getOmpWebUpdateStatus(options: UpdateStatusOptions = {}): 
   };
 }
 
-async function runUpdateCommand(
-  executable: string,
-  args: string[],
-  timeout: number,
-  cwd?: string,
-  extraEnv: Record<string, string | undefined> = {},
-): Promise<string> {
-  const result = await execFileAsync(executable, args, {
-    timeout,
-    cwd,
-    maxBuffer: 4_000_000,
-    env: getSafeNpxEnv({
-      CI: "1",
-      NPM_CONFIG_UPDATE_NOTIFIER: "false",
-      npm_config_yes: "true",
-      ...extraEnv,
-    }),
-  });
-  return `${result.stdout ?? ""}${result.stderr ?? ""}`;
-}
-
-function envInt(
-  env: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
-  const raw = env[name];
-  if (raw === undefined || raw === "") return fallback;
-  const value = Number(raw);
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.floor(value)));
-}
-
-/** Builds in one worker with a bounded JS heap; both are operator-tunable. */
-export function stagedBuildEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const workers = envInt(env, "OMP_BUILD_WORKERS", DEFAULT_BUILD_WORKERS, 1, 8);
-  const heapMb = envInt(env, "OMP_BUILD_HEAP_MB", DEFAULT_BUILD_HEAP_MB, 256, 4096);
-  return {
-    OMP_WEB_DIST_DIR: STAGING_DIST_DIR,
-    OMP_SKIP_BUILD_TYPECHECK: "1",
-    OMP_BUILD_WORKERS: String(workers),
-    NODE_OPTIONS: env.NODE_OPTIONS ?? `--max-old-space-size=${heapMb}`,
-    BUN_JSC_forceRAMSize: env.BUN_JSC_forceRAMSize ?? String(heapMb * 1024 * 1024),
-  };
-}
-
-/** Keep the update's typecheck heap explicit rather than implicit in `check.mjs`. */
-export function updateTypecheckEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const heapMb = envInt(env, "OMP_UPDATE_TYPECHECK_HEAP_MB", DEFAULT_TYPECHECK_HEAP_MB, 512, 4096);
-  return { OMP_CHECK_HEAP_MB: String(heapMb) };
-}
-
-/**
- * Root services use a system scope; user services use `systemd-run --user`
- * when their user manager bus is reachable, and otherwise build uncapped.
- */
-function systemdScopePrefix(env: NodeJS.ProcessEnv): string[] | null {
-  if (process.platform !== "linux" || !env.INVOCATION_ID) return null;
-  if (process.getuid?.() === 0) return existsSync("/run/systemd/system") ? [] : null;
-  const runtimeDir = env.XDG_RUNTIME_DIR;
-  return runtimeDir && existsSync(join(runtimeDir, "bus")) ? ["--user"] : null;
-}
-
-async function runStagedBuild(dir: string, env: NodeJS.ProcessEnv): Promise<string> {
-  const buildEnv = stagedBuildEnvironment(env);
-  const scopePrefix = systemdScopePrefix(env);
-  if (scopePrefix) {
-    // A memory-capped transient scope makes the kernel kill the build, never
-    // the panel, when even one worker does not fit beside the running server.
-    const memoryMb = envInt(env, "OMP_UPDATE_BUILD_MEMORY_MB", DEFAULT_BUILD_MEMORY_MB, 512, 8192);
-    const swapMb = envInt(env, "OMP_UPDATE_BUILD_SWAP_MB", DEFAULT_BUILD_SWAP_MB, 0, 16384);
-    return runUpdateCommand("systemd-run", [
-      ...scopePrefix,
-      "--scope", "--collect", "--quiet",
-      "-p", `MemoryMax=${memoryMb}M`,
-      "-p", `MemorySwapMax=${swapMb}M`,
-      "bun", "run", "build",
-    ], BUILD_TIMEOUT_MS, dir, buildEnv);
-  }
-  return runUpdateCommand("bun", ["run", "build"], BUILD_TIMEOUT_MS, dir, buildEnv);
-}
-
-interface BuildFileSnapshot {
-  path: string;
-  contents: string | null;
-}
-
-function readTextFile(path: string): string | null {
+async function downloadFile(
+  url: string,
+  destination: string,
+  fetcher: Fetcher,
+  timeoutMs: number,
+): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
-}
-
-/**
- * `next build` rewrites tsconfig.json and next-env.d.ts for whatever distDir
- * it is given. Snapshot both so a staged update leaves the checkout clean and
- * typechecking keeps pointing at the final `.next` directory.
- */
-function snapshotBuildConfig(dir: string): BuildFileSnapshot[] {
-  return ["tsconfig.json", "next-env.d.ts"].map((name) => ({
-    path: join(dir, name),
-    contents: readTextFile(join(dir, name)),
-  }));
-}
-
-function restoreBuildConfig(snapshot: BuildFileSnapshot[]): void {
-  for (const file of snapshot) {
-    const current = readTextFile(file.path);
-    if (file.contents === null) {
-      if (current !== null) rmSync(file.path, { force: true });
-    } else if (current !== file.contents) {
-      writeFileSync(file.path, file.contents);
+    const response = await fetcher(url, {
+      headers: {
+        Accept: "application/octet-stream",
+        "User-Agent": "omp-portal-update-download",
+      },
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new UpdateSourceError(response.status);
+    const body = response.body;
+    if (!body) {
+      writeFileSync(destination, new Uint8Array(await response.arrayBuffer()));
+      return;
     }
+    const reader = body.getReader();
+    const fd = openSync(destination, "w");
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.length > 0) writeSync(fd, value);
+      }
+    } finally {
+      closeSync(fd);
+      reader.releaseLock?.();
+    }
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-function swapStagedDistDir(dir: string): void {
-  const staging = join(dir, STAGING_DIST_DIR);
-  if (!existsSync(join(staging, "BUILD_ID"))) {
-    throw new Error(`The update build produced no output in ${staging}`);
-  }
-  const live = join(dir, ".next");
-  const previous = join(dir, PREVIOUS_DIST_DIR);
-  rmSync(previous, { recursive: true, force: true });
-  const hadLive = existsSync(live);
-  if (hadLive) renameSync(live, previous);
+async function fetchText(url: string, fetcher: Fetcher, timeoutMs: number): Promise<string> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    renameSync(staging, live);
+    const response = await fetcher(url, {
+      headers: { Accept: "text/plain", "User-Agent": "omp-portal-update-checksum" },
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new UpdateSourceError(response.status);
+    return await response.text();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function sha256File(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const stream = createReadStream(path);
+  stream.on("data", (chunk) => hash.update(chunk));
+  stream.on("error", reject);
+  stream.on("end", () => resolve());
+  await promise;
+  return hash.digest("hex");
+}
+
+async function extractTarGz(archivePath: string, destination: string): Promise<void> {
+  await execFileAsync("tar", ["-xzf", archivePath, "-C", destination], {
+    timeout: EXTRACT_TIMEOUT_MS,
+    maxBuffer: 1_000_000,
+  });
+}
+
+/** Accept an archive whose contents are either at its root or in one wrapper dir. */
+function resolvePayloadRoot(staging: string): string {
+  if (existsSync(join(staging, ".next"))) return staging;
+  const entries = readdirSync(staging, { withFileTypes: true })
+    .filter((entry) => entry.name !== "__MACOSX");
+  if (entries.length === 1 && entries[0].isDirectory()) {
+    const nested = join(staging, entries[0].name);
+    if (existsSync(join(nested, ".next"))) return nested;
+  }
+  return staging;
+}
+
+function validatePayload(payloadRoot: string, expectedVersion: string): void {
+  if (!existsSync(join(payloadRoot, ".next", "BUILD_ID"))) {
+    throw new Error("The update artifact did not contain a production build (.next/BUILD_ID)");
+  }
+  const packagePath = join(payloadRoot, "package.json");
+  if (!existsSync(packagePath)) return;
+  let packageJson: { version?: unknown };
+  try {
+    packageJson = JSON.parse(readFileSync(packagePath, "utf8")) as { version?: unknown };
+  } catch {
+    throw new Error("The update artifact contains an unreadable package.json");
+  }
+  if (typeof packageJson.version === "string" && packageJson.version !== expectedVersion) {
+    throw new Error(
+      `The update artifact is for version ${packageJson.version}, expected ${expectedVersion}`,
+    );
+  }
+}
+
+/**
+ * Replace the runtime payload in `dir` from `payloadRoot`. `.next` goes last
+ * so the live server keeps using the old build until all runtime pieces are
+ * ready; every moved entry is restored if a later rename fails.
+ */
+export function applyStagedPayload(dir: string, payloadRoot: string): void {
+  const entries = [".next", "node_modules", "bin", "public", "package.json", "next.config.ts"];
+  const present = entries.filter((entry) => existsSync(join(payloadRoot, entry)));
+  if (!present.includes(".next")) {
+    throw new Error("The update artifact did not contain .next");
+  }
+  const order = [...present.filter((entry) => entry !== ".next"), ".next"];
+  const backupRoot = join(dir, PREVIOUS_DIST_DIR);
+  rmSync(backupRoot, { recursive: true, force: true });
+  mkdirSync(backupRoot, { recursive: true });
+  const moved: Array<{ entry: string; hadLive: boolean }> = [];
+  try {
+    for (const entry of order) {
+      const live = join(dir, entry);
+      const staged = join(payloadRoot, entry);
+      const backup = join(backupRoot, entry);
+      const hadLive = existsSync(live);
+      if (hadLive) renameSync(live, backup);
+      try {
+        renameSync(staged, live);
+        moved.push({ entry, hadLive });
+      } catch (error) {
+        if (hadLive) renameSync(backup, live);
+        throw error;
+      }
+    }
   } catch (error) {
-    if (hadLive) renameSync(previous, live);
+    for (const item of moved.reverse()) {
+      const live = join(dir, item.entry);
+      const backup = join(backupRoot, item.entry);
+      rmSync(live, { recursive: true, force: true });
+      if (item.hadLive && existsSync(backup)) renameSync(backup, live);
+    }
+    rmSync(backupRoot, { recursive: true, force: true });
     throw error;
   }
-  rmSync(previous, { recursive: true, force: true });
+  rmSync(backupRoot, { recursive: true, force: true });
 }
 
 /**
@@ -574,66 +650,72 @@ function scheduleRestart(env: NodeJS.ProcessEnv): boolean {
   return true;
 }
 
-async function performOmpWebUpdateInstall({ manager, repoDir, env = process.env }: InstallOptions): Promise<OmpWebUpdateInstallResult> {
-  if (manager === "git") {
-    const dir = repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd();
-    if (!existsSync(join(dir, ".git"))) throw new Error(`${dir} is not a git checkout`);
+async function performOmpWebUpdateInstall({
+  release,
+  repoDir,
+  env = process.env,
+  fetcher = fetch,
+  platform = platformKey(),
+}: InstallOptions): Promise<OmpWebUpdateInstallResult> {
+  const dir = repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd();
+  if (!existsSync(dir)) throw new Error(`The omp-portal directory does not exist: ${dir}`);
 
-    // Check before touching the checkout: an OOM during the build can kill the
-    // serving panel on a small host, so refuse early with an actionable error.
-    assertUpdateMemoryAvailable(readUpdateMemorySnapshot(), env);
-
-    const output: string[] = [];
-    output.push(await runUpdateCommand("git", ["-C", dir, "fetch", "--prune", "origin", "main"], GIT_TIMEOUT_MS));
-    output.push(await runUpdateCommand("git", ["-C", dir, "merge", "--ff-only", "origin/main"], GIT_TIMEOUT_MS));
-    output.push(await runUpdateCommand("bun", ["install", "--frozen-lockfile"], BUILD_TIMEOUT_MS, dir));
-
-    const staging = join(dir, STAGING_DIST_DIR);
-    mkdirSync(staging, { recursive: true });
-    const liveCache = join(dir, ".next", "cache");
-    const stagingCache = join(staging, "cache");
-    if (!existsSync(stagingCache) && existsSync(liveCache)) {
-      // A cold production build of this repo takes ~8 minutes because the
-      // webpack cache lives inside the distDir. Move the previous cache into
-      // the staging tree so the update stays incremental; a failed build keeps
-      // it there for the retry.
-      renameSync(liveCache, stagingCache);
-    }
-
-    const buildConfig = snapshotBuildConfig(dir);
-    try {
-      // Next's in-build TypeScript pass peaks above the whole process budget
-      // on a 2 GB host. Run the same check as its own process first, then tell
-      // the build to skip the duplicate. Give it an explicit heap budget: a
-      // cold `tsc` after `bun install` exceeds the checker's 512 MB lint cap.
-      output.push(await runUpdateCommand(
-        "bun", ["run", "typecheck"], TYPECHECK_TIMEOUT_MS, dir,
-        updateTypecheckEnvironment(env),
-      ));
-      output.push(await runStagedBuild(dir, env));
-    } finally {
-      restoreBuildConfig(buildConfig);
-    }
-
-    swapStagedDistDir(dir);
-    const restartScheduled = scheduleRestart(env);
-    return { output: redactNpxOutput(output.join("\n")).trim().slice(-2000), restartScheduled };
+  const targetRelease = release ?? (await fetchRelease(fetcher)).release;
+  const selected = selectReleaseAssets(targetRelease.assets, targetRelease.version, platform);
+  const { artifact, checksum, digestSha256 } = selected;
+  if (!artifact) {
+    throw new Error(
+      `Release ${targetRelease.tagName} has no server update artifact for ${platform}`,
+    );
+  }
+  if (!checksum && !digestSha256) {
+    throw new Error(
+      `Release ${targetRelease.tagName} has no SHA-256 checksum for ${artifact.name}`,
+    );
   }
 
-  const command = commandForManager(manager, repoDir ?? env.OMP_PORTAL_REPO_DIR ?? process.cwd());
-  const result = await execFileAsync(command.executable, command.args, {
-    timeout: BUILD_TIMEOUT_MS,
-    maxBuffer: 4_000_000,
-    env: getSafeNpxEnv({
-      CI: "1",
-      NPM_CONFIG_UPDATE_NOTIFIER: "false",
-      npm_config_yes: "true",
-    }),
-  });
-  return {
-    output: redactNpxOutput(`${result.stdout ?? ""}${result.stderr ?? ""}`).slice(-2000),
-    restartScheduled: false,
-  };
+  const tempDir = mkdtempSync(join(tmpdir(), "omp-portal-update-"));
+  const archivePath = join(tempDir, artifact.name);
+  const staging = join(dir, STAGING_DIST_DIR);
+  try {
+    await downloadFile(artifact.url, archivePath, fetcher, DOWNLOAD_TIMEOUT_MS);
+    let expectedSha256 = digestSha256;
+    if (checksum) {
+      const checksumText = await fetchText(checksum.url, fetcher, CHECKSUM_TIMEOUT_MS);
+      const parsed = parseChecksum(checksumText, artifact.name);
+      if (!parsed) {
+        throw new OmpUpdateChecksumError(
+          `Checksum file ${checksum.name} did not contain a SHA-256 for ${artifact.name}`,
+        );
+      }
+      expectedSha256 = parsed;
+    }
+    const actualSha256 = await sha256File(archivePath);
+    if (!expectedSha256 || actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+      throw new OmpUpdateChecksumError(
+        `Checksum mismatch for ${artifact.name}: expected ${expectedSha256 ?? "unknown"}, got ${actualSha256}`,
+      );
+    }
+
+    rmSync(staging, { recursive: true, force: true });
+    mkdirSync(staging, { recursive: true });
+    try {
+      await extractTarGz(archivePath, staging);
+      const payloadRoot = resolvePayloadRoot(staging);
+      validatePayload(payloadRoot, targetRelease.version);
+      applyStagedPayload(dir, payloadRoot);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+
+    const restartScheduled = scheduleRestart(env);
+    return {
+      output: `Installed omp-portal v${targetRelease.version} from ${artifact.name} (sha256 ${actualSha256.slice(0, 12)}…)`,
+      restartScheduled,
+    };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 export function installOmpWebUpdate(options: InstallOptions): Promise<OmpWebUpdateInstallResult> {

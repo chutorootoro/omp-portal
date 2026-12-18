@@ -158,14 +158,15 @@ hooks/
   nothing.
 
 ### omp SDK 19.4 (omp 19) migration
-The panel tracks omp's SDK (`@oh-my-pi/*` ~19.7.1; Bun >=1.4.4). Breaking changes that shaped this code:
+The panel tracks omp's SDK (`@oh-my-pi/*` ~19.8.2; Bun >=1.4.4). Breaking changes that shaped this code:
 - `AgentSession.handoff()` was removed: `/handoff` calls `compact(focus, { mode: "handoff" })` (`lib/rpc-manager.ts`).
 - omp 19.2 moved the old TUI: keybindings live in `@oh-my-pi/pi-coding-agent/config/keybindings/*`, theme helpers in `.../ui/theme/service`, settings metadata in `.../config/settings-defs`; `@oh-my-pi/pi-tui` is the JSX host. The browser supplies the colorless `PLAIN_THEME` plus text helpers, never ANSI.
 - omp 19.3 narrowed prompt discovery to `.omp` plus the agent directory; `lib/session-system-prompt.ts` delegates to the SDK and adds no roots.
 - Spilled tool output is `local://<name>` under `<session-file-without-.jsonl>/local/`. `/api/files?...&local=<name>&sessionId=<id>` resolves it through `lib/session-local-files.ts`; chat markdown turns the URI into a file tab.
-- Self-update builds cap static workers with `OMP_BUILD_WORKERS` (the update command defaults to 2): four workers can OOM-kill the panel on a 2 GB host.
+- Production builds can cap static workers with `OMP_BUILD_WORKERS`: four workers can OOM-kill the panel on a 2 GB host.
 - omp 19.7 removed `provider.appendOnlyContext` and added the opt-in `ThinkingLevel.Persistent`; the thinking selectors in `ChatInput.tsx` and `lib/model-role-selection.ts` include `persistent` and filter it by the model's supported efforts.
 - omp 19.7.1 removed the exported `applyResolvedSystemPromptInputs` helper; `startRpcSession` assigns `customSystemPrompt`/`appendSystemPrompt` directly so prompt files still render through omp's templates.
+- omp 19.8.2 added `tools.textToolCalls`, `steeringTarget: aside`, and read-only `/btw` side tools. The panel passes settings through without extra UI and keeps explicit Steer/Follow-up RPC commands.
 
 ### One runtime, many requests (`lib/omp-runtime.ts`)
 omp's CLI builds `Settings` + `AuthStorage` + `ModelRegistry` once per process.
@@ -287,35 +288,28 @@ Newer omp emits `compaction_start` / `compaction_end`; older versions emitted `a
 - `models.yml` is YAML: `/api/models-config` parses whichever of `models.yml` / `models.yaml` / `models.json` exists and always writes back `models.yml`.
 - A header value in `models.yml` that names an environment variable is written as the **bare name** (`X-Token: MY_VAR`), not `$MY_VAR`.
 
-### Self-update builds aside and installs are serialized
+### Self-update downloads a release artifact and installs are serialized
 `POST /api/updates` runs at most one install per server process: the in-flight
 promise lives on `globalThis.__ompUpdateInstall`, a second request gets `409`,
 and `GET /api/updates` reports `installing` so a reloaded tab cannot start a
-second build. A git update builds with `OMP_WEB_DIST_DIR=.next-update` (never
-the live `.next` — Next cleans its distDir at build start), snapshots and
-restores `tsconfig.json` / `next-env.d.ts` because Next rewrites both for a
-custom distDir, then renames the staging tree over `.next` and schedules the
-restart. The `.next-update` and `.next-previous` directories are gitignored.
+second download. The panel selects the release asset matching
+`<platform>-<arch>` (falling back to the generic `omp-portal-<version>.tar.gz`),
+downloads the artifact and its `.sha256`, verifies the hash, extracts into
+`.next-update`, and swaps `.next` (last) together with `bin`, `public`,
+`package.json`, `next.config.ts`, and production `node_modules`; every moved
+entry is restored if a rename fails. The server never runs `bun install`,
+`typecheck`, `tsc`, or `next build` while updating — CI builds the archive with
+`scripts/package-update-artifact.mjs` and uploads it from
+`.github/workflows/publish-server-artifact.yml`. `.next-update`,
+`.next-previous`, `.release-artifact`, and `release-artifacts` are gitignored.
 
-Small hosts need more than a staging directory: the build refuses to start when
-`MemAvailable` is below `OMP_UPDATE_MIN_FREE_MB` (1024), runs `bun run typecheck`
-with `OMP_UPDATE_TYPECHECK_HEAP_MB` (1024, because a cold `tsc` peaks around
-730 MB RSS), then uses one worker (`OMP_BUILD_WORKERS`) and a 768 MB JS heap
-(`OMP_BUILD_HEAP_MB`). Under systemd it runs in a transient scope (system scope
-as root, `systemd-run --user --scope` for user services) capped by
-`OMP_UPDATE_BUILD_MEMORY_MB` (1400) and `OMP_UPDATE_BUILD_SWAP_MB` (2048). An
-out-of-memory build then dies inside its own cgroup instead of taking the panel
-with it. The low-memory preflight returns `503` with
-`code: "omp-update-low-memory"` so the dialog can tell the operator to free
-memory or restart the panel.
-
-A successful git install returns `restartScheduled` and the detached restart
+A successful install returns `restartScheduled` and the detached restart
 (`systemctl restart omp-web` as root, `systemctl --user restart omp-web` for
 non-root services, or `OMP_PORTAL_RESTART_COMMAND`) runs two seconds later.
 The update dialog then polls `/api/updates` until
 `currentAppVersion` changes and calls `window.location.reload()`, so open tabs
-land on the build the restarted server actually serves; npm/bun installs report
-`restartScheduled: false` and keep the manual-restart message.
+land on the build the restarted server actually serves; hosts without a restart
+command report `restartScheduled: false` and keep the manual-restart message.
 
 The indicator also re-checks for a release every five minutes and on
 `visibilitychange`/`focus`/`online`, because a tab opened before a release would

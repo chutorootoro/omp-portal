@@ -152,6 +152,14 @@ export interface ModelRoleAssignment {
   /** Resolver complaint, e.g. a selector that matches nothing available. */
   warning?: string;
 }
+export interface OmpWebReleaseAsset {
+  name: string;
+  url: string;
+  size?: number;
+  /** GitHub's `sha256:<hex>` release-asset digest when present. */
+  digest?: string;
+}
+
 export interface OmpWebReleaseInfo {
   version: string;
   tagName: string;
@@ -159,6 +167,7 @@ export interface OmpWebReleaseInfo {
   body: string;
   htmlUrl: string;
   publishedAt: string | null;
+  assets: OmpWebReleaseAsset[];
 }
 
 export interface OmpWebPackageInfo {
@@ -169,14 +178,19 @@ export type OmpWebInstallPlanReason =
   | "disabled"
   | "update-source-unavailable"
   | "current-version-unknown"
-  | "repository-unavailable";
+  | "asset-unavailable"
+  | "checksum-unavailable";
 
 export interface OmpWebInstallPlan {
   canInstall: boolean;
-  manager: "bun" | "npm" | "git";
+  manager: "artifact";
   command: string;
   alternateCommand: string;
   packageVersion?: string;
+  assetName?: string;
+  assetUrl?: string;
+  checksumUrl?: string;
+  sha256?: string;
   reason?: OmpWebInstallPlanReason;
   restartRequired: boolean;
 }

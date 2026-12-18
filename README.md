@@ -39,24 +39,20 @@ bun run build
 bun run start
 ```
 
-A checkout is also the update path: the panel's update button runs
-`git fetch origin main && git merge --ff-only origin/main`, reinstalls
-dependencies, builds into `.next-update`, swaps that build over `.next`, and
-restarts the service. Building beside the live distDir keeps the panel serving
-the old build for the whole compile, and the server accepts only one install at
-a time (a second request gets `409`, and `GET /api/updates` reports
-`installing` so a reloaded tab cannot start another build). On a small host the
-build refuses to start when `MemAvailable` is below `OMP_UPDATE_MIN_FREE_MB`
-(1024), runs `bun run typecheck` with a 1024 MB V8 heap
-(`OMP_UPDATE_TYPECHECK_HEAP_MB`), then builds with one static worker
-(`OMP_BUILD_WORKERS`) and a 768 MB heap (`OMP_BUILD_HEAP_MB`). Under systemd it
-runs in a transient scope (system scope as root, `systemd-run --user --scope`
-for user services) capped by `OMP_UPDATE_BUILD_MEMORY_MB` (1400) and
-`OMP_UPDATE_BUILD_SWAP_MB` (2048), so an out-of-memory build is killed without
-taking the panel with it. Set `OMP_PORTAL_REPO_DIR` if the server's working
-directory is not the checkout, and `OMP_PORTAL_RESTART_COMMAND` to override
+The panel's update button downloads the prebuilt release artifact for this
+platform (`omp-portal-<version>-<platform>-<arch>.tar.gz`) from GitHub
+Releases, verifies its SHA-256 checksum, extracts it into `.next-update`,
+atomically swaps `.next` (and the matching `bin`, `public`, `package.json`,
+`next.config.ts`, and production `node_modules`), and restarts the service.
+No `bun install`, typecheck, `tsc`, or Next build runs on the host; only the
+Bun runtime that serves the omp SDK is required. A second update request gets
+`409`, and `GET /api/updates` reports `installing` so a reloaded tab cannot
+start another download. Set `OMP_PORTAL_REPO_DIR` if the server's working
+directory is not the app directory, `OMP_PORTAL_RESTART_COMMAND` to override
 `systemctl restart omp-web` (root) or `systemctl --user restart omp-web`
-(non-root).
+(non-root), and `OMP_WEB_DISABLE_SELF_UPDATE=1` to hide the in-panel installer.
+The release artifact is built by `.github/workflows/publish-server-artifact.yml`
+using `bun scripts/package-update-artifact.mjs`.
 
 **Optional global install** (once the package is published):
 

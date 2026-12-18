@@ -74,7 +74,7 @@ function readMemAvailableMb() {
   }
 }
 
-/** Same gate the updater applies to builds: free memory or a clear refusal. */
+/** Refuse a heavy dev check when free memory is low. */
 function assertMemoryAvailable(env) {
   const requiredMb = envInt(env, "OMP_CHECK_MIN_FREE_MB", DEFAULT_MIN_FREE_MB, 0, 1_000_000);
   if (requiredMb <= 0) return;

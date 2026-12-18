@@ -1,9 +1,11 @@
 # Release Checklist
 
-This repo publishes two artifacts for each release:
+This repo publishes these artifacts for each release:
 
-- npm package: `@chutorootoro/omp-portal`
+- npm package: `@chutorootoro/omp-portal` (optional, gated by `PUBLISH_NPM`)
 - GitHub Release: `chutorootoro/omp-portal`
+- Per-platform server update archives on the GitHub Release:
+  `omp-portal-<version>-<platform>-<arch>.tar.gz` and matching `.sha256`
 
 Use this checklist from a clean `main` checkout.
 
@@ -47,6 +49,17 @@ release is exactly when the update most needs to be seen, so the PR is opened as
 a **draft** carrying the failure instead. Take the draft, make omp-portal compatible
 on that branch, then mark it ready. A release tagged upstream but not yet on npm
 is likewise not a failure — the hourly schedule retries it.
+
+After creating the release, the workflow dispatches
+`.github/workflows/publish-server-artifact.yml` (manual releases trigger it via
+`release: published`, or can dispatch it with a tag). The workflow runs
+`bun scripts/package-update-artifact.mjs` on Linux (x64/arm64), macOS
+(x64/arm64), and Windows x64, building `.next` and production `node_modules`,
+then uploads each `omp-portal-<version>-<platform>-<arch>.tar.gz` and its
+`.sha256` to the release. The panel's update button downloads that artifact,
+verifies the checksum, swaps `.next` (plus `bin`, `public`, `package.json`,
+`next.config.ts`, and production `node_modules`) from `.next-update`, and
+restarts — hosts never run `bun install` or a Next/TypeScript build.
 
 The repository must allow Actions to open pull requests: **Settings → Actions →
 General → Workflow permissions → Allow GitHub Actions to create and approve pull
