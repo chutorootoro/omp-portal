@@ -1,5 +1,5 @@
 import { readdirSync } from "fs";
-import { homedir } from "os";
+import { homedir } from "@/lib/home-dir";
 import path from "path";
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots } from "./path-security";

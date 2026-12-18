@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "fs";
-import { homedir } from "os";
+import { homedir } from "@/lib/home-dir";
 import path from "path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
 import { parseFrontmatter } from "@oh-my-pi/pi-utils";
