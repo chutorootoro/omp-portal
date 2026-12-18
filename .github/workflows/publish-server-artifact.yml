@@ -1,8 +1,9 @@
 name: Publish server update artifact
 
-# Builds the ready-to-run server payload for each supported platform and
-# attaches it (plus its SHA-256 file) to the GitHub Release. Panels download
-# that archive instead of running bun install/typecheck/build on the host.
+# Builds the ready-to-run server payload once on Ubuntu and packages it for
+# each supported platform, then attaches every archive (plus its SHA-256 file)
+# to the GitHub Release. Panels download the archive matching their
+# `<platform>-<arch>` instead of running bun install/typecheck/build on host.
 on:
   release:
     types:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to build the server artifact for (e.g. v0.9.23)
+        description: Release tag to build the server artifact for (e.g. v0.9.25)
         required: true
         type: string
 
@@ -22,23 +23,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build server artifact (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            platform: linux-x64
-          - runner: ubuntu-24.04-arm
-            platform: linux-arm64
-          - runner: macos-15-intel
-            platform: darwin-x64
-          - runner: macos-latest
-            platform: darwin-arm64
-          - runner: windows-latest
-            platform: win32-x64
+  publish:
+    name: Build and attach server artifacts
+    runs-on: ubuntu-latest
     steps:
       - name: Check out release tag
         uses: actions/checkout@v4
@@ -59,27 +46,17 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and package server artifact
-        run: bun scripts/package-update-artifact.mjs --out-dir release-artifacts
+      - name: Build production .next
+        run: bun run build
 
-      - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: server-artifact-${{ matrix.platform }}
-          path: release-artifacts/*
-          if-no-files-found: error
-
-  publish:
-    name: Attach server artifacts to the release
-    needs: build
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download built artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-artifacts
-          merge-multiple: true
+      - name: Package per-platform server artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for platform in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
+            bun scripts/package-update-artifact.mjs --skip-build --platform "$platform" --out-dir release-artifacts
+          done
+          ls -lh release-artifacts
 
       - name: Upload artifacts to GitHub release
         env:

@@ -10,10 +10,11 @@
 // `bun install`, `tsc`, or `next build`.
 //
 // Usage:
-//   bun scripts/package-update-artifact.mjs [--out-dir release-artifacts] [--skip-build]
+//   bun scripts/package-update-artifact.mjs [--out-dir release-artifacts] [--platform linux-x64] [--skip-build]
 //
+// --platform selects the target native dependencies (defaults to the host).
 // --skip-build copies the repository's existing `.next` instead of building;
-// useful for local packaging checks.
+// CI builds `.next` once and packages every platform from it.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -36,6 +37,11 @@ const args = process.argv.slice(2);
 const skipBuild = args.includes("--skip-build");
 const outDirIndex = args.indexOf("--out-dir");
 const outDir = resolve(root, outDirIndex >= 0 && args[outDirIndex + 1] ? args[outDirIndex + 1] : "release-artifacts");
+const platformIndex = args.indexOf("--platform");
+const platform = platformIndex >= 0 && args[platformIndex + 1]
+  ? args[platformIndex + 1]
+  : `${process.platform}-${process.arch}`;
+const platformMatch = /^(linux|darwin|win32)-(x64|arm64)$/.exec(platform);
 
 function fail(message) {
   console.error(`[package-update-artifact] ${message}`);
@@ -54,8 +60,8 @@ function run(cmd, cmdArgs, options = {}) {
 const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const version = packageJson.version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`unexpected package version: ${version}`);
-
-const platform = `${process.platform}-${process.arch}`;
+if (!platformMatch) fail(`unsupported platform: ${platform}`);
+const [, targetOs, targetArch] = platformMatch;
 const stageRoot = join(root, ".release-artifact");
 const relativeDist = ".release-artifact/.next";
 
@@ -82,44 +88,18 @@ function removeSourceMaps(dir) {
   }
 }
 
-function copyNativePackage(name, hostPackage) {
-  const destination = join(stageRoot, "node_modules", name);
-  if (existsSync(destination)) return;
-  const source = join(root, "node_modules", name);
-  if (existsSync(source)) {
-    cpSync(source, destination, { recursive: true });
-    return;
-  }
-  let versionHint;
-  try {
-    const hostPkg = JSON.parse(readFileSync(join(root, "node_modules", hostPackage, "package.json"), "utf8"));
-    versionHint = hostPkg.optionalDependencies?.[name] ?? hostPkg.version;
-  } catch {
-    versionHint = undefined;
-  }
-  if (!versionHint) {
-    console.warn(`[package-update-artifact] ${name} unavailable (no version hint)`);
-    return;
-  }
-  const added = spawnSync("bun", ["add", "--no-save", `${name}@${versionHint}`], {
-    cwd: stageRoot,
-    stdio: "inherit",
-    env: { ...process.env, CI: "1" },
-  });
-  if (added.status !== 0) fail(`could not install native package ${name}@${versionHint}`);
-}
-
 function pruneClientOnlyPackages() {
-  const prune = [
-    "lucide-react",
-    "chart.js",
-    "react-chartjs-2",
-    "@tailwindcss",
-    "lightningcss",
-    "lightningcss-darwin-arm64",
-  ];
+  const prune = ["lucide-react", "chart.js", "react-chartjs-2", "@tailwindcss", "lightningcss"];
   for (const name of prune) {
     rmSync(join(stageRoot, "node_modules", name), { recursive: true, force: true });
+  }
+  const modulesDir = join(stageRoot, "node_modules");
+  if (existsSync(modulesDir)) {
+    for (const entry of readdirSync(modulesDir)) {
+      if (entry.startsWith("lightningcss-") && entry !== `lightningcss-${platform}`) {
+        rmSync(join(modulesDir, entry), { recursive: true, force: true });
+      }
+    }
   }
   const binDir = join(stageRoot, "node_modules", ".bin");
   if (!existsSync(binDir)) return;
@@ -177,7 +157,7 @@ async function main() {
     if (existsSync(source)) cpSync(source, join(stageRoot, entry), { recursive: true });
   }
 
-  run("bun", ["install", "--production", "--frozen-lockfile", "--omit=optional"], {
+  run("bun", ["install", "--production", "--frozen-lockfile", `--os=${targetOs}`, `--cpu=${targetArch}`], {
     cwd: stageRoot,
     stdio: "inherit",
     env: { ...process.env, CI: "1" },
@@ -193,14 +173,10 @@ async function main() {
     "win32-arm64": "@next/swc-win32-arm64-msvc",
   };
   const swcPackage = swcByPlatform[platform];
-  if (!swcPackage) fail(`unsupported platform for server artifact: ${platform}`);
-  copyNativePackage(swcPackage, "next");
-  copyNativePackage(`@oh-my-pi/pi-natives-${platform}`, "@oh-my-pi/pi-natives");
-  copyNativePackage("@oh-my-pi/omp-stats", "@oh-my-pi/omp-stats");
-
-  for (const required of ["next", "@oh-my-pi/pi-coding-agent"]) {
-    if (!existsSync(join(stageRoot, "node_modules", required))) {
-      fail(`production node_modules is missing ${required}`);
+  const nativePackage = `@oh-my-pi/pi-natives-${platform}`;
+  for (const required of ["next", "@oh-my-pi/pi-coding-agent", swcPackage, nativePackage]) {
+    if (required && !existsSync(join(stageRoot, "node_modules", required))) {
+      fail(`production node_modules is missing ${required} for ${platform}`);
     }
   }
   rmSync(join(stageRoot, "bun.lock"), { force: true });

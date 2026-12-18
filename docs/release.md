@@ -52,10 +52,11 @@ is likewise not a failure — the hourly schedule retries it.
 
 After creating the release, the workflow dispatches
 `.github/workflows/publish-server-artifact.yml` (manual releases trigger it via
-`release: published`, or can dispatch it with a tag). The workflow runs
-`bun scripts/package-update-artifact.mjs` on Linux (x64/arm64), macOS
-(x64/arm64), and Windows x64, building `.next` and production `node_modules`,
-then uploads each `omp-portal-<version>-<platform>-<arch>.tar.gz` and its
+`release: published`, or can dispatch it with a tag). The workflow builds
+`.next` once on Ubuntu, then runs `bun scripts/package-update-artifact.mjs` for
+Linux (x64/arm64), macOS (x64/arm64), and Windows x64 with `--os`/`--cpu`
+overrides so each archive carries the matching production `node_modules`, and
+uploads each `omp-portal-<version>-<platform>-<arch>.tar.gz` and its
 `.sha256` to the release. The panel's update button downloads that artifact,
 verifies the checksum, swaps `.next` (plus `bin`, `public`, `package.json`,
 `next.config.ts`, and production `node_modules`) from `.next-update`, and
