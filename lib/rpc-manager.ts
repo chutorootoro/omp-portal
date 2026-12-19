@@ -16,6 +16,13 @@ import { discoverCustomToolPaths } from "@oh-my-pi/pi-coding-agent/extensibility
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { readPlanFile } from "@oh-my-pi/pi-coding-agent/plan-mode/plan-files";
 import {
+  enterPlanTools,
+  leavePlanTools,
+  snapshotPlanTools,
+  type PlanToolHost,
+  type PlanToolSnapshot,
+} from "@oh-my-pi/pi-coding-agent/plan-mode/plan-tools";
+import {
   readRpcSubagentTranscript,
   RpcSubagentRegistry,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
@@ -296,6 +303,7 @@ export class AgentSessionWrapper {
   // Keep a bounded per-session copy so state requests can still expose history.
   private readonly subagentHistory = new Map<string, SubagentSnapshot>();
   private goalModeController: GoalModeController | null = null;
+  private planToolSnapshot: PlanToolSnapshot | undefined;
   private _alive = true;
 
   constructor(
@@ -728,7 +736,9 @@ export class AgentSessionWrapper {
         state = {
           enabled: true,
           planFilePath,
-          workflow: persistedMode.data?.workflow === "sequential" ? "sequential" : "parallel",
+          workflow: persistedMode.data?.workflow === "iterative" || persistedMode.data?.workflow === "sequential"
+            ? "iterative"
+            : "parallel",
           reentry: true,
         };
         this.inner.setPlanModeState?.(state);
@@ -738,6 +748,54 @@ export class AgentSessionWrapper {
     if (state?.enabled) {
       this.inner.setPlanProposalHandler?.((title) => this.handlePlanProposal(title));
     }
+  }
+
+  private async enterPlanMode(): Promise<void> {
+    const session = this.inner;
+    const host = session as unknown as PlanToolHost;
+    const previous = session.getPlanModeState?.();
+    if (previous?.enabled) return;
+    const planFilePath = previous?.planFilePath ?? "local://PLAN.md";
+    const snapshot = snapshotPlanTools(host);
+    await enterPlanTools(
+      host,
+      {
+        enabled: true,
+        planFilePath,
+        workflow: previous?.workflow ?? "parallel",
+        reentry: previous !== undefined,
+      },
+      snapshot,
+    );
+    this.planToolSnapshot = snapshot;
+    session.setPlanProposalHandler?.((title) => this.handlePlanProposal(title));
+    if (session.isStreaming) {
+      const withPlanContext = session as unknown as {
+        sendPlanModeContext?: (options?: { deliverAs?: "steer" | "followUp" | "nextTurn" | "aside" }) => Promise<void>;
+      };
+      await withPlanContext.sendPlanModeContext?.({ deliverAs: "steer" });
+    }
+    session.sessionManager.appendModeChange("plan", { planFilePath });
+    invalidateSessionListCache();
+  }
+
+  private async leavePlanMode(): Promise<void> {
+    const session = this.inner;
+    const wasPlanning = session.getPlanModeState?.()?.enabled === true;
+    const snapshot = this.planToolSnapshot;
+    this.planToolSnapshot = undefined;
+    session.setPlanProposalHandler?.(null);
+    if (snapshot) {
+      await leavePlanTools(session as unknown as PlanToolHost, snapshot);
+    } else {
+      session.setPlanModeState?.(undefined);
+    }
+    if (wasPlanning) session.sessionManager.appendModeChange("none");
+  }
+
+  private async setPlanMode(enabled: boolean): Promise<void> {
+    if (enabled) await this.enterPlanMode();
+    else await this.leavePlanMode();
   }
 
   private async handlePlanProposal(title: string): Promise<{
@@ -782,9 +840,7 @@ export class AgentSessionWrapper {
     const details = { planFilePath, title: resolvedTitle, planExists: true };
     if (choice.action === "approve") {
       this.inner.setPlanReferencePath?.(planFilePath);
-      this.inner.setPlanProposalHandler?.(null);
-      this.inner.setPlanModeState?.(undefined);
-      this.inner.sessionManager.appendModeChange("none");
+      await this.leavePlanMode();
       return {
         content: [{
           type: "text",
@@ -1217,6 +1273,9 @@ export class AgentSessionWrapper {
           cwd: this.cwd,
           output: (text) => {
             output.push(text);
+          },
+          setPlanMode: async (enabled: boolean) => {
+            await this.setPlanMode(enabled);
           },
           refreshCommands: () => {},
           reloadPlugins: async () => {

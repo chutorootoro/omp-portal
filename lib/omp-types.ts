@@ -215,13 +215,13 @@ export interface AgentSessionLike {
   getPlanModeState?(): {
     enabled: boolean;
     planFilePath: string;
-    workflow?: "parallel" | "sequential";
+    workflow?: "parallel" | "iterative";
     reentry?: boolean;
   } | undefined;
   setPlanModeState?(state: {
     enabled: boolean;
     planFilePath: string;
-    workflow?: "parallel" | "sequential";
+    workflow?: "parallel" | "iterative";
     reentry?: boolean;
   } | undefined): void;
   setPlanProposalHandler?(handler: ((title: string) => Promise<{
