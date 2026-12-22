@@ -158,7 +158,7 @@ hooks/
   nothing.
 
 ### omp SDK 19.4 (omp 19) migration
-The panel tracks omp's SDK (`@oh-my-pi/*` ~19.8.3; Bun >=1.4.4). Breaking changes that shaped this code:
+The panel tracks omp's SDK (`@oh-my-pi/*` ~19.8.10; Bun >=1.4.4). Breaking changes that shaped this code:
 - `AgentSession.handoff()` was removed: `/handoff` calls `compact(focus, { mode: "handoff" })` (`lib/rpc-manager.ts`).
 - omp 19.2 moved the old TUI: keybindings live in `@oh-my-pi/pi-coding-agent/config/keybindings/*`, theme helpers in `.../ui/theme/service`, settings metadata in `.../config/settings-defs`; `@oh-my-pi/pi-tui` is the JSX host. The browser supplies the colorless `PLAIN_THEME` plus text helpers, never ANSI.
 - omp 19.3 narrowed prompt discovery to `.omp` plus the agent directory; `lib/session-system-prompt.ts` delegates to the SDK and adds no roots.
@@ -168,6 +168,7 @@ The panel tracks omp's SDK (`@oh-my-pi/*` ~19.8.3; Bun >=1.4.4). Breaking change
 - omp 19.7.1 removed the exported `applyResolvedSystemPromptInputs` helper; `startRpcSession` assigns `customSystemPrompt`/`appendSystemPrompt` directly so prompt files still render through omp's templates.
 - omp 19.8.2 added `tools.textToolCalls`, `steeringTarget: aside`, and read-only `/btw` side tools. The panel passes settings through without extra UI and keeps explicit Steer/Follow-up RPC commands.
 - omp 19.8.3 removed the Factory Droid provider, gated Spotlight compaction on `spotlight.experiment.enabled`, and added `handoff { local: true }` for model-free local briefs. Slash-command discovery now asks `session.isSpotlightCompactionAvailable()` before advertising `/compact spotlight`.
+- omp 19.8.10 requires `buildAvailableSlashCommands(session, hostFeatures)`. The panel advertises `plan` (wired through `setPlanMode`), keeps `goal` browser-native, and hides `loop`/`guided-goal`, which have no browser controller.
 
 ### One runtime, many requests (`lib/omp-runtime.ts`)
 omp's CLI builds `Settings` + `AuthStorage` + `ModelRegistry` once per process.

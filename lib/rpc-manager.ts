@@ -215,6 +215,18 @@ function appendSlashCommand(
 export const BROWSER_NATIVE_SLASH_COMMANDS = ["fork", "goal"] as const;
 
 /**
+ * Shared SDK builtins the browser host can actually execute. `plan` is wired
+ * through setPlanMode below; `goal` is handled by the browser-native command
+ * and GoalModeController, so the SDK's shared handlers (which need runGoalCommand
+ * / startGuidedGoal) are disabled. `loop` has no browser controller yet.
+ */
+export const BROWSER_SLASH_COMMAND_HOST_FEATURES = {
+  plan: true,
+  goal: false,
+  loop: false,
+} as const;
+
+/**
  * Registry metadata that does not describe the browser handler. omp 18.10 gave
  * /fork pane/window/tab subcommands that open the fork in a terminal
  * multiplexer; the browser fork ignores them, so it keeps its own description.
@@ -235,7 +247,10 @@ export async function getAvailableSlashCommands(session: AgentSessionLike): Prom
   const commands: SlashCommandInfo[] = [];
   const seenNames = new Set<string>();
 
-  const discovered = await buildAvailableSlashCommands(session as unknown as AvailableCommandsSession);
+  const discovered = await buildAvailableSlashCommands(
+    session as unknown as AvailableCommandsSession,
+    BROWSER_SLASH_COMMAND_HOST_FEATURES,
+  );
   for (const command of discovered) {
     appendSlashCommand(commands, seenNames, command);
   }
