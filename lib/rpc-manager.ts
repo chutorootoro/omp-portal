@@ -218,12 +218,17 @@ export const BROWSER_NATIVE_SLASH_COMMANDS = ["fork", "goal"] as const;
  * Shared SDK builtins the browser host can actually execute. `plan` is wired
  * through setPlanMode below; `goal` is handled by the browser-native command
  * and GoalModeController, so the SDK's shared handlers (which need runGoalCommand
- * / startGuidedGoal) are disabled. `loop` has no browser controller yet.
+ * / startGuidedGoal) are disabled. `loop` and `tan` have no browser controller
+ * yet, and re-opening plan review (`reviewPlan`) is only driven by the agent's
+ * plan proposals, not a user-facing command.
  */
 export const BROWSER_SLASH_COMMAND_HOST_FEATURES = {
-  plan: true,
-  goal: false,
-  loop: false,
+  setPlanMode: true,
+  reviewPlan: false,
+  runLoopCommand: false,
+  runGoalCommand: false,
+  startGuidedGoal: false,
+  runTanCommand: false,
 } as const;
 
 /**
