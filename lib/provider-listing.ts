@@ -14,8 +14,23 @@
 /** Credential kinds pi stores in `auth.json`. */
 export type ProviderCredentialType = "api_key" | "oauth";
 
-/** Auth status sources that mean "this key comes from models.json". */
-const CUSTOM_PROVIDER_SOURCES = new Set(["models_json_key", "models_json_command"]);
+/**
+ * Auth status sources that mean "this provider's key is managed outside the
+ * API-key store", so the Models panel must not offer the AuthStorage editor
+ * for it. A key saved through /api/auth/api-key would sit in agent.db and
+ * lose to all of these per the SDK cascade (runtime override → config
+ * override → stored OAuth → login api_key → config fallback → env → stored
+ * api_key), which surfaced as "Saved" in the UI while requests kept sending
+ * the old key (omp 19.9 CredentialOriginKind: "config" is a models.yml
+ * apiKey, "runtime" is --api-key; "models_json_key"/"models_json_command" are
+ * the pre-19.9 models.json kinds, kept for old status payloads).
+ */
+const EXTERNALLY_MANAGED_SOURCES: Record<string, true> = {
+  models_json_key: true,
+  models_json_command: true,
+  config: true,
+  runtime: true,
+};
 
 /** Friendlier names for OAuth entries whose provider name is not self-explanatory. */
 const OAUTH_DISPLAY_NAMES: Record<string, string> = {
@@ -84,7 +99,7 @@ export function buildApiKeyProviderList(
   const result: ApiKeyProviderListing[] = [];
   for (const provider of dedupeById(providers)) {
     if (!provider.hasApiKeyLogin) continue;
-    if (provider.status.source && CUSTOM_PROVIDER_SOURCES.has(provider.status.source)) continue;
+    if (provider.status.source && EXTERNALLY_MANAGED_SOURCES[provider.status.source]) continue;
 
     const configured = provider.status.configured && provider.credentialType !== "oauth";
     result.push({

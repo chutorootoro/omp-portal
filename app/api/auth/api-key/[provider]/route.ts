@@ -33,6 +33,22 @@ export async function POST(req: Request, { params }: Params) {
     if (!modelRegistry.hasProvider(provider)) {
       return NextResponse.json({ error: `Unknown provider: ${provider}` }, { status: 400 });
     }
+    // Refuse to "save" a key that would lose to a higher-priority auth source:
+    // a models.yml apiKey ("config") or a runtime --api-key override ("runtime")
+    // outranks the agent.db row this endpoint writes, so the UI would report
+    // success while requests kept sending the other key. The key for such a
+    // provider is edited in models.yml (Models panel → Custom providers).
+    const origin = authStorage.keys.source(provider);
+    if (origin?.kind === "config" || origin?.kind === "runtime") {
+      return NextResponse.json(
+        {
+          error: origin.kind === "config"
+            ? `${provider} is configured in models.yml, whose API key takes precedence over a saved key. Edit it under Custom providers in the Models panel.`
+            : `${provider} uses a runtime API key override, which takes precedence over a saved key. Restart without the override to save a key here.`,
+        },
+        { status: 409 },
+      );
+    }
     // omp stores one row per credential in `agent.db`; writing through
     // AuthStorage keeps the CLI and omp-portal on the same store and lock.
     await authStorage.credentials.set(provider, { type: "api_key", key: apiKey.trim(), source: "login" });
